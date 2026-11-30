@@ -318,7 +318,7 @@ function cloudSubscribe() {
     Cloud.synced.items = new Map(DB.items.map(x => [x.id, stableStr(x)]));
   });
   sub(db.collection('vendors'), 'vendors', snap => {
-    DB.vendors = snap.docs.map(d => Object.assign({ name: '', rep: '', phone: '', line: '', note: '' }, d.data(), { id: d.id })).sort((a, b) => a.name.localeCompare(b.name));
+    DB.vendors = snap.docs.map(d => Object.assign({ name: '', rep: '', phone: '', line: '', lineGroup: '', lineGroupName: '', note: '' }, d.data(), { id: d.id })).sort((a, b) => a.name.localeCompare(b.name));
     Cloud.synced.vendors = new Map(DB.vendors.map(x => [x.id, stableStr(x)]));
   });
   sub(db.collection('kits'), 'kits', snap => {
@@ -532,7 +532,7 @@ function normalizeDB(d) {
     version: 1,
     settings: (st => { st.categories = [...new Set((Array.isArray(st.categories) ? st.categories : []).map(c => String(c).trim()).filter(Boolean))];
       if (!st.categories.length) st.categories = [...DEFAULT_CATEGORIES]; return st; })(Object.assign({ hospital: '', unit: '心導管室', warnDays: 90, orderCycle: 3 }, d?.settings || {})),
-    vendors: (d?.vendors || []).map(v => Object.assign({ id: uid('v_'), name: '', rep: '', phone: '', line: '', note: '' }, v)),
+    vendors: (d?.vendors || []).map(v => Object.assign({ id: uid('v_'), name: '', rep: '', phone: '', line: '', lineGroup: '', lineGroupName: '', note: '' }, v)),
     items: (d?.items || []).map(normalizeItem),
     kits: (d?.kits || []).map(k => ({ id: k.id || uid('k_'), name: k.name || '', code: k.code || '', note: k.note || '',
       items: (k.items || []).map(c => ({ itemId: c.itemId, qty: Math.max(1, parseInt(c.qty) || 1) })).filter(c => c.itemId) })),
@@ -1087,7 +1087,8 @@ function detailHtml(id) {
       ${v ? `<div class="text-lg font-bold">${esc(v.name)}</div>
         <div class="mt-1">負責業務：<b>${esc(v.rep || '—')}</b></div>
         ${v.phone ? `<a href="tel:${esc(v.phone.replace(/[^\d+]/g, ''))}" class="mt-2 flex items-center justify-center h-11 rounded-xl bg-blue-600 text-white text-base font-extrabold">📞 撥打 ${esc(v.phone)}</a>` : ''}
-        ${v.line ? `<div class="mt-2 grid grid-cols-2 gap-2"><a href="https://line.me/ti/p/~${encodeURIComponent(v.line)}" target="_blank" rel="noopener" class="flex items-center justify-center h-10 rounded-xl bg-green-500 text-white font-bold">💬 LINE：${esc(v.line)}</a>
+        ${lineGroupUrl(v) ? `<a href="${esc(lineGroupUrl(v))}" target="_blank" rel="noopener" class="mt-2 flex items-center justify-center h-10 rounded-xl bg-green-700 text-white font-bold">👥 開啟 LINE 群組${v.lineGroupName ? '：' + esc(v.lineGroupName) : ''}</a>` : ''}
+        ${v.line ? `<div class="mt-2 grid grid-cols-2 gap-2"><a href="${esc(lineUserUrl(v))}" target="_blank" rel="noopener" class="flex items-center justify-center h-10 rounded-xl bg-green-500 text-white font-bold truncate px-2">💬 LINE：${esc(/^https:/i.test(v.line) ? '個人連結' : v.line)}</a>
           <button onclick="App.copy(${esc(JSON.stringify(v.line))}, 'LINE ID 已複製')" class="h-10 rounded-xl bg-white border-2 border-green-500 text-green-700 font-bold">複製 LINE ID</button></div>` : ''}
         ${v.note ? `<div class="mt-2 text-sm text-slate-600">📝 ${esc(v.note)}</div>` : ''}` : '<div class="text-slate-500">尚未指定代理商（可按「編輯」設定）</div>'}
     </div>
@@ -1310,7 +1311,7 @@ function deleteItem(id) {
 
 /* ===================== 代理商表單 ===================== */
 function openVendorForm(id) {
-  const v = id ? getVendor(id) : { name: '', rep: '', phone: '', line: '', note: '' };
+  const v = id ? getVendor(id) : { name: '', rep: '', phone: '', line: '', lineGroup: '', lineGroupName: '', note: '' };
   const inp = 'w-full h-10 border-2 border-slate-300 rounded-xl px-3 focus:border-blue-500 outline-none';
   openModal({ key: 'vendorform', dismissable: false, render: () => `
   <form onsubmit="App.saveVendor(event, ${id ? `'${id}'` : 'null'})">
@@ -1320,7 +1321,15 @@ function openVendorForm(id) {
       <label class="block"><span class="font-bold">代理商名稱 *</span><input id="vf-name" required class="${inp}" value="${esc(v.name)}"></label>
       <label class="block"><span class="font-bold">負責業務姓名</span><input id="vf-rep" class="${inp}" value="${esc(v.rep)}"></label>
       <label class="block"><span class="font-bold">業務電話</span><input id="vf-phone" type="tel" class="${inp}" value="${esc(v.phone)}"></label>
-      <label class="block"><span class="font-bold">LINE ID</span><input id="vf-line" class="${inp}" value="${esc(v.line)}"></label>
+      <label class="block"><span class="font-bold">業務個人 LINE ID</span><input id="vf-line" class="${inp}" value="${esc(v.line)}" placeholder="沒有可留空；也可貼個人 LINE 連結"></label>
+      <div class="border-2 border-green-200 bg-green-50 rounded-xl p-3 space-y-2">
+        <div class="font-bold">💬 LINE 群組（沒有個人 LINE 時用）</div>
+        <input id="vf-lgname" class="${inp} bg-white" value="${esc(v.lineGroupName || '')}" placeholder="群組名稱，例如：美敦力心導管叫貨群">
+        <input id="vf-lg" type="text" inputmode="url" autocomplete="off" autocapitalize="off" class="${inp} bg-white" value="${esc(v.lineGroup || '')}" placeholder="群組邀請連結 https://line.me/R/ti/g/…">
+        <details class="text-xs text-slate-600"><summary class="font-bold cursor-pointer">怎麼取得群組連結？</summary>
+          <div class="mt-1 leading-relaxed">在 LINE 打開該群組 → 右上角「≡」選單 → 「邀請」→「邀請連結」（或「透過連結邀請」）→「複製」，再貼到上面欄位。<br>
+          叫貨時按「開啟 LINE 群組」，LINE 會打開這個群組（若顯示群組資訊頁，按「聊天」即可），在輸入框長按「貼上」就能送出叫貨單。</div></details>
+      </div>
       <label class="block"><span class="font-bold">聯絡備註</span><input id="vf-note" class="${inp}" value="${esc(v.note)}"></label>
     </div>
     <div class="p-4 border-t grid grid-cols-2 gap-2">
@@ -1330,8 +1339,12 @@ function openVendorForm(id) {
 }
 function saveVendor(e, id) {
   e.preventDefault();
-  const data = { name: $('vf-name').value.trim(), rep: $('vf-rep').value.trim(), phone: $('vf-phone').value.trim(), line: $('vf-line').value.trim(), note: $('vf-note').value.trim() };
+  const rawLg = $('vf-lg').value.trim(), lg = extractUrl(rawLg);
+  if (rawLg && !lg) { toast('群組連結要以 https:// 開頭，請直接從 LINE 複製邀請連結貼上', 'err'); return; }
+  const data = { name: $('vf-name').value.trim(), rep: $('vf-rep').value.trim(), phone: $('vf-phone').value.trim(), line: $('vf-line').value.trim(),
+    lineGroup: lg, lineGroupName: $('vf-lgname').value.trim(), note: $('vf-note').value.trim() };
   if (!data.name) return;
+  if (lg && !/^https:\/\/(line\.me|lin\.ee|liff\.line\.me)\//i.test(lg)) toast('提醒：這個連結看起來不是 LINE 的連結', 'warn');
   if (id) Object.assign(getVendor(id), data); else DB.vendors.push({ id: uid('v_'), ...data });
   persist(); closeModal(); toast('已儲存代理商', 'ok'); refreshAll();
 }
@@ -1451,7 +1464,7 @@ function renderOrder() {
     return `<div class="bg-white rounded-2xl shadow overflow-hidden">
       <div class="bg-slate-800 text-white p-3 flex items-center gap-2">
         <div class="flex-1 min-w-0"><div class="text-lg font-extrabold truncate">${esc(v ? v.name : '⚠️ 未指定代理商')}</div>
-          ${v ? `<div class="text-sm text-slate-300">業務：${esc(v.rep || '—')}${v.line ? '・LINE ' + esc(v.line) : ''}</div>` : ''}</div>
+          ${v ? `<div class="text-sm text-slate-300">業務：${esc(v.rep || '—')}${v.line ? '・LINE ' + esc(v.line) : ''}${lineGroupUrl(v) ? '・💬 ' + esc(v.lineGroupName || 'LINE 群組') : ''}</div>` : ''}</div>
         ${v?.phone ? `<a href="tel:${esc(v.phone.replace(/[^\d+]/g, ''))}" class="shrink-0 h-9 px-3 rounded-xl bg-blue-600 flex items-center font-bold">📞 撥號</a>` : ''}
       </div>
       <div class="divide-y">${g.us.map(u => {
@@ -1477,6 +1490,7 @@ function renderOrder() {
       <div class="p-3 pt-0 grid grid-cols-2 gap-2">
         <button onclick="App.copyOrder('${gid}')" class="h-11 rounded-xl bg-blue-600 text-white font-extrabold text-base">📋 一鍵複製叫貨單</button>
         <button onclick="App.lineOrder('${gid}')" class="h-11 rounded-xl bg-green-500 text-white font-extrabold text-base">💬 傳到 LINE</button>
+        ${lineGroupUrl(v) ? `<button onclick="App.groupOrder('${gid}')" class="col-span-2 h-11 rounded-xl bg-green-700 text-white font-extrabold text-base">👥 複製叫貨單並開啟 LINE 群組${v.lineGroupName ? `<div class="text-[11px] font-bold opacity-90 -mt-0.5">${esc(v.lineGroupName)}</div>` : ''}</button>` : ''}
         <button onclick="App.openArrival('${gid}')" class="col-span-2 h-11 rounded-xl bg-emerald-600 text-white font-extrabold text-base">✅ 確認到貨並入庫</button>
       </div></div>`;
   }).join('') + skippedHtml;
@@ -1505,6 +1519,32 @@ async function copyOrder(gid) {
   if (await copyText(text)) { toast('📋 叫貨單已複製，可直接貼到 LINE', 'ok'); markOrdered(g); }
   else openModal({ key: 'copyfallback', render: () => `<div class="p-4"><div class="font-bold mb-2">請長按下方文字全選複製：</div><textarea class="w-full h-72 border-2 rounded-xl p-2">${esc(text)}</textarea>
     <button onclick="App.closeModal()" class="mt-2 w-full h-10 rounded-xl bg-slate-200 font-bold">關閉</button></div>` });
+}
+/* ---- LINE 連結 ---- */
+/** 從貼上的文字中取出第一個 https 網址（LINE 複製邀請連結時常會附帶說明文字） */
+function extractUrl(t) { const m = String(t || '').match(/https:\/\/[^\s"'<>]+/i); return m ? m[0] : ''; }
+function lineUserUrl(v) { const l = (v?.line || '').trim(); if (!l) return ''; if (/^https:\/\//i.test(l)) return extractUrl(l); return l.startsWith('@') ? 'https://line.me/R/ti/p/' + encodeURIComponent(l) : 'https://line.me/ti/p/~' + encodeURIComponent(l); }
+function lineGroupUrl(v) { return extractUrl(v?.lineGroup || ''); }
+/** 在點擊當下同步複製（手機切到 LINE 之前一定要先完成）並打開連結 */
+function copyNow(text) {
+  let ok = false;
+  try {
+    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length); ok = document.execCommand('copy'); ta.remove();
+  } catch (e) { }
+  try { navigator.clipboard?.writeText(text).catch(() => { }); ok = true; } catch (e) { }
+  return ok;
+}
+function openUrl(url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); }
+function groupOrder(gid) {
+  const g = groupById(gid); if (!g) return;
+  const url = lineGroupUrl(g.vendor); if (!url) { toast('這家代理商還沒設定 LINE 群組連結', 'err'); return; }
+  const { text, count } = buildOrderText(g.vendor, g.items);
+  if (!count) { toast('叫貨數量皆為 0', 'warn'); return; }
+  const ok = copyNow(text);
+  markOrdered(g);
+  toast(ok ? '📋 叫貨單已複製，在群組輸入框長按「貼上」送出' : '⚠️ 自動複製失敗，請先按「一鍵複製叫貨單」', ok ? 'ok' : 'err');
+  setTimeout(() => openUrl(url), 150);
 }
 function lineOrder(gid) {
   const g = groupById(gid); if (!g) return;
@@ -2329,7 +2369,7 @@ function renderAdmin() {
     <div class="flex items-center mb-2"><h2 class="flex-1 text-lg font-extrabold">🏢 代理商與業務（${DB.vendors.length}）</h2>
       <button onclick="App.openVendorForm()" class="h-9 px-4 rounded-xl bg-blue-600 text-white font-bold">＋ 新增</button></div>
     <div class="divide-y">${DB.vendors.map(v => `<div class="py-2 flex items-center gap-2">
-      <div class="flex-1 min-w-0"><div class="font-bold">${esc(v.name)}</div><div class="text-sm text-slate-500">${esc(v.rep || '—')}・${esc(v.phone || '—')}${v.line ? '・LINE ' + esc(v.line) : ''}</div></div>
+      <div class="flex-1 min-w-0"><div class="font-bold">${esc(v.name)}</div><div class="text-sm text-slate-500">${esc(v.rep || '—')}・${esc(v.phone || '—')}${v.line ? '・LINE ' + esc(v.line) : ''}${lineGroupUrl(v) ? '・<span class="text-green-700 font-bold">💬 ' + esc(v.lineGroupName || '群組') + '</span>' : ''}</div></div>
       <button onclick="App.openVendorForm('${v.id}')" class="h-9 px-3 rounded-lg bg-slate-100 font-bold">編輯</button>
       <button onclick="App.deleteVendor('${v.id}')" class="h-9 px-3 rounded-lg bg-red-100 text-red-700 font-bold">刪除</button></div>`).join('') || '<div class="text-slate-400 py-2">尚無代理商</div>'}</div>
   </div>
@@ -2494,7 +2534,7 @@ window.App = {
   gtinKey, gtinNormalize, scanIntoGtin, scanToAdd, codePhoto, codeDoneNow: v => UI.codeDone && UI.codeDone(v),
   setAcctTab: t => { UI.acctTab = t; renderAccount(); window.scrollTo({ top: 0 }); },
   setAct: (k, v) => { UI.actFilter[k] = v; renderAccount(); },
-  importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
+  groupOrder, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
   setTab, scanPhoto, setFilter, toggleCamera, manualSubmit, undo, closeModal,
   openDetail, openItemForm, saveItem, deleteItem, addBatchRow: () => $('if-batches').insertAdjacentHTML('beforeend', batchRowHtml()),
   openVendorForm, saveVendor, deleteVendor, togglePending,
