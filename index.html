@@ -55,6 +55,8 @@
         <button id="btn-cam" onclick="App.toggleCamera()" class="col-span-2 h-11 rounded-xl text-base font-extrabold bg-blue-600 text-white active:scale-[.98]">📷 開啟相機連續掃描</button>
         <label class="h-11 rounded-xl text-sm font-bold bg-slate-200 flex items-center justify-center cursor-pointer active:scale-[.98]">🖼️ 拍照掃描
           <input type="file" accept="image/*" capture="environment" class="hidden" onchange="App.scanPhoto(this)"></label>
+        <label class="col-span-3 h-11 rounded-xl text-base font-extrabold bg-violet-600 text-white flex items-center justify-center cursor-pointer active:scale-[.98]">🔤 拍照辨識文字（沒有條碼時用）
+          <input type="file" accept="image/*" capture="environment" class="hidden" onchange="App.ocrPhoto(this)"></label>
       </div>
       <p id="cam-msg" class="text-sm text-slate-500 mt-2"></p>
       <label class="flex items-center gap-2 mt-1 text-sm font-bold text-slate-600"><input id="scan-confirm" type="checkbox" class="w-5 h-5" onchange="App.setScanConfirm(this.checked)"> 掃描後先跳出確認視窗（建議開啟）</label>
@@ -513,7 +515,7 @@ function catShort(c) { return String(c || '').split(' ')[0]; }
 
 /* ===================== 2. 資料模型 ===================== */
 function blankItem() {
-  return { id: uid('i_'), name: '', spec: '', category: cats()[0], gtin: '', codes: [], hospCode: '', safetyStock: 2, orderQty: 2,
+  return { id: uid('i_'), name: '', spec: '', category: cats()[0], gtin: '', codes: [], hospCode: '', ref: '', alias: '', safetyStock: 2, orderQty: 2,
     vendorId: '', batches: [], looseQty: 0, pendingOrder: false, orderedAt: null, note: '' };
 }
 function normalizeItem(it) {
@@ -641,7 +643,8 @@ function parseBarcode(raw) {
   return res;
 }
 const normCode = c => parseBarcode(c).key;
-function findItemByKey(key) { return DB.items.find(it => allCodes(it).some(c => normCode(c) === key)) || DB.items.find(it => it.hospCode && it.hospCode.toUpperCase() === key); }
+function findItemByKey(key) { return DB.items.find(it => allCodes(it).some(c => normCode(c) === key)) || DB.items.find(it => it.hospCode && it.hospCode.toUpperCase() === key) || DB.items.find(it => refsOf(it).includes(key.replace(/[^A-Z0-9]/g, ''))); }
+const refsOf = it => String(it.ref || '').toUpperCase().split(/[,，;；\s]+/).map(r => r.replace(/[^A-Z0-9]/g, '')).filter(r => r.length >= 4);
 function nextNoBarCode() {
   let max = 0;
   DB.items.forEach(it => allCodes(it).forEach(c => { const m = /^NO-BAR-(\d+)$/i.exec(c); if (m) max = Math.max(max, +m[1]); }));
@@ -1004,6 +1007,174 @@ function manualSubmit(e) {
   $('manual-code').focus();
 }
 
+/* ===================== 🔤 拍照辨識文字（OCR，沒有條碼的耗材用） ===================== */
+/* 在手機瀏覽器內用 Tesseract.js 辨識標籤文字（照片不會上傳），再用 REF 型號、品名、尺寸比對資料庫 */
+let ocrWorker = null, ocrLib = null;
+function loadOcrLib() {
+  if (window.Tesseract) return Promise.resolve();
+  return ocrLib = ocrLib || new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    s.onload = ok; s.onerror = () => { ocrLib = null; no(new Error('文字辨識元件下載失敗，請確認網路')); };
+    document.head.appendChild(s);
+  });
+}
+/** 手機照片很大，先縮到最長邊 2000px 再辨識，速度快很多 */
+function ocrShrink(file) {
+  return new Promise((ok, no) => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, 2000 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+      c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u); ok(c);
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); no(new Error('無法讀取照片')); };
+    im.src = u;
+  });
+}
+async function ocrPhoto(input) {
+  initAudio();
+  const f = input.files[0]; input.value = '';
+  if (!f) return;
+  if (UI.camOn) await stopCamera();
+  camMsg('🔤 辨識文字中…（第一次使用需下載辨識資料，約 10–20 秒）');
+  try {
+    await loadOcrLib();
+    const img = await ocrShrink(f);
+    ocrWorker = ocrWorker || await Tesseract.createWorker('eng');
+    const { data } = await ocrWorker.recognize(img);
+    camMsg('');
+    ocrShow(data.text || '');
+  } catch (e) {
+    beep('err'); camMsg('⚠️ ' + esc(e?.message || e));
+  }
+}
+/** 兩字串的編輯距離（容許 OCR 認錯幾個字） */
+function editDist(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return 9;
+  let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const c = [i];
+    for (let j = 1; j <= b.length; j++) c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    p = c;
+  }
+  return p[b.length];
+}
+const OCR_STOP = new Set(['THE', 'AND', 'WITH', 'FOR', 'REF', 'LOT', 'CM', 'MM', 'FR', 'USE', 'SYSTEM', 'STERILE', 'DEVICE', 'CATHETER', 'GUIDE', 'WIRE']);
+const ocrWords = s => (String(s || '').toUpperCase().match(/[A-Z][A-Z0-9]{2,}/g) || []);
+const ocrNums = s => (String(s || '').match(/\d+(?:\.\d+)?/g) || []).map(n => String(parseFloat(n)));
+/** 從辨識文字取出 REF、LOT、效期 */
+function ocrParse(text) {
+  const T = String(text).toUpperCase().replace(/[|\[\]{}]/g, ' ');
+  const lot = (T.match(/L[O0]T\W{0,3}([A-Z0-9-]{4,})/) || [])[1] || null;
+  let ref = (T.match(/R[E3]F\W{0,3}([A-Z0-9-]{4,})/) || [])[1] || null;
+  if (!ref) {   // 「REF」字樣沒讀到時：找同時有英文和數字、像型號的字串（排除批號、尺寸）
+    const L = (lot || '').replace(/[^A-Z0-9]/g, '');
+    ref = T.split(/[^A-Z0-9]+/).find(t => t.length >= 6 && /[A-Z]/.test(t) && /\d/.test(t) && t !== L
+      && !/^X?\d+(\.\d+)?(CM|MM|FR?|IN)$/.test(t) && !/^X\d/.test(t) && !/^(REF|LOT)/.test(t)) || null;
+  }
+  let expDate = null;
+  const d = T.match(/\b(20\d{2})[-\/.](\d{1,2})(?:[-\/.](\d{1,2}))?\b/);
+  if (d) {
+    const y = +d[1], m = +d[2], dd = d[3] ? +d[3] : new Date(y, m, 0).getDate();
+    if (m >= 1 && m <= 12 && dd >= 1 && dd <= 31) expDate = `${y}-${pad(m)}-${pad(dd)}`;
+  }
+  return { text, ref: ref && ref.replace(/[^A-Z0-9]/g, ''), lot, expDate };
+}
+/** 依 REF、品名／別名、廠商、尺寸幫每個耗材打分數，回傳最可能的幾個 */
+function ocrMatch(text) {
+  const T = String(text).toUpperCase();
+  const toks = new Set(T.split(/[^A-Z0-9]+/).filter(t => t.length >= 4));
+  const compact = T.replace(/[^A-Z0-9]/g, ''), words = ocrWords(T), nums = new Set(ocrNums(T));
+  const hit = w => words.some(x => x === w || (w.length >= 5 && editDist(x, w) <= (w.length >= 8 ? 2 : 1)));
+  const out = [];
+  DB.items.forEach(it => {
+    let sc = 0, why = [];
+    for (const r of refsOf(it)) {
+      if (toks.has(r) || (/[A-Z]/.test(r) && compact.includes(r))) { sc += 100; why.push('REF'); break; }
+      if (r.length >= 6 && [...toks].some(t => editDist(t, r) <= 1)) { sc += 70; why.push('REF≈'); break; }
+    }
+    const nw = [...new Set(ocrWords(it.name + ' ' + (it.alias || '')).filter(w => !OCR_STOP.has(w)))];
+    const nh = nw.filter(hit).length;
+    if (nh) { sc += 30 * nh / nw.length + 6 * nh; why.push('品名'); }
+    const vw = ocrWords(getVendor(it.vendorId)?.name).filter(w => !OCR_STOP.has(w));
+    if (vw.some(hit)) { sc += 5; why.push('廠商'); }
+    const sn = ocrNums(it.spec);
+    if (sc > 0 && sn.length) {
+      const k = sn.filter(n => nums.has(n)).length;
+      sc += 10 * k - 8 * (sn.length - k);
+      if (k) why.push('尺寸');
+    }
+    const mn = ocrNums(it.name + ' ' + (it.alias || ''));   // 品名裡的數字（例如 Astato 30 / 20）
+    if (sc > 0 && mn.length) { const k = mn.filter(n => nums.has(n)).length; sc += 5 * k - 8 * (mn.length - k); }
+    if (sc >= 12) out.push({ it, sc, why });
+  });
+  return out.sort((a, b) => b.sc - a.sc).slice(0, 6);
+}
+function ocrShow(text) {
+  const p = ocrParse(text), list = ocrMatch(text);
+  UI.ocr = { p, list };
+  if (list.length) beep('ok'); else beep('warn');
+  vibrate(30);
+  const top = list[0], sure = top && (top.sc >= 100 || (list[1] ? top.sc - list[1].sc >= 15 : top.sc >= 30));
+  const row = (c, i) => `<button onclick="App.ocrPick('${c.it.id}')" class="w-full text-left p-3 rounded-xl border-2 ${i === 0 && sure ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-slate-50'} active:bg-blue-100">
+      <div class="flex items-start gap-2"><div class="flex-1 min-w-0">
+        <div class="font-extrabold leading-tight">${esc(c.it.name)}</div>
+        <div class="text-lg font-black text-blue-700 leading-tight">${esc(c.it.spec || '（未填規格）')}</div>
+        <div class="text-xs text-slate-500">${c.it.ref ? 'REF ' + esc(c.it.ref) + '・' : ''}庫存 ${stockOf(c.it)}</div></div>
+        <div class="shrink-0 text-xs font-bold ${i === 0 && sure ? 'text-emerald-700' : 'text-slate-500'} text-right">${i === 0 && sure ? '⭐ 最符合<br>' : ''}${c.why.join('・')}</div></div></button>`;
+  openModal({ key: 'ocr', render: () => `
+    <div class="p-4 border-b bg-violet-600 text-white rounded-t-2xl flex items-center"><h2 class="flex-1 text-xl font-extrabold">🔤 文字辨識結果</h2>
+      <button onclick="App.closeModal()" class="w-10 h-9 rounded-full bg-white/20 text-xl">✕</button></div>
+    <div class="p-4 space-y-3">
+      <div class="grid grid-cols-3 gap-2 text-sm">
+        <div class="bg-slate-50 rounded-xl p-2"><div class="text-xs text-slate-500">REF</div><div class="font-mono font-bold break-all">${esc(p.ref || '—')}</div></div>
+        <div class="bg-slate-50 rounded-xl p-2"><div class="text-xs text-slate-500">LOT 批號</div><div class="font-mono font-bold break-all">${esc(p.lot || '—')}</div></div>
+        <div class="bg-slate-50 rounded-xl p-2"><div class="text-xs text-slate-500">效期</div><div class="font-bold">${esc(p.expDate || '—')}</div></div>
+      </div>
+      <div>
+        <div class="font-extrabold mb-1">${list.length ? '請點選正確的耗材' : '⚠️ 資料庫裡找不到符合的耗材'}</div>
+        <div class="space-y-2">${list.map(row).join('')}</div>
+        ${list.length ? '' : '<div class="text-sm text-slate-500">可以修改下面的文字後按「重新比對」，或用關鍵字搜尋、建立為新耗材。</div>'}
+      </div>
+      <label class="flex items-center gap-2 text-sm font-bold"><input id="ocr-learn" type="checkbox" checked class="w-5 h-5"> 選好後記住${p.ref ? '這個 REF' : '這組文字'}，下次直接認得</label>
+      <details ${list.length ? '' : 'open'}><summary class="text-sm font-bold text-slate-600 cursor-pointer">辨識出的文字（認錯可以直接修改）</summary>
+        <textarea id="ocr-text" rows="5" class="w-full mt-1 border-2 border-slate-300 rounded-xl p-2 font-mono text-sm">${esc(text.trim())}</textarea>
+        <div class="grid grid-cols-3 gap-2 mt-1">
+          <button onclick="App.ocrRematch()" class="h-10 rounded-xl bg-violet-600 text-white font-bold text-sm">🔁 重新比對</button>
+          <button onclick="App.ocrSearch()" class="h-10 rounded-xl bg-slate-200 font-bold text-sm">🔍 用文字搜尋</button>
+          <button onclick="App.ocrCreate()" class="h-10 rounded-xl bg-blue-600 text-white font-bold text-sm">➕ 建立新耗材</button>
+        </div></details>
+    </div>` });
+}
+function ocrRematch() { const t = $('ocr-text')?.value || ''; closeModal(); ocrShow(t); }
+function ocrSearch() {
+  const t = $('ocr-text')?.value || '', w = ocrWords(t).filter(x => !OCR_STOP.has(x));
+  closeModal();
+  $('pick-q').value = (w.sort((a, b) => b.length - a.length)[0] || '').toLowerCase();
+  renderNoBar(); $('pick-q').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function ocrCreate() {
+  const t = $('ocr-text')?.value || '', p = UI.ocr?.p || {};
+  const lines = t.split('\n').map(s => s.trim()).filter(s => s.length >= 3);
+  closeModal();
+  const preset = { name: lines[0] || '', ref: p.ref || '', alias: lines.slice(0, 2).join(' ') };
+  openItemForm(null, preset, it => { if (it) applyAction(it, UI.mode, { expDate: p.expDate, source: 'ocr' }); });
+}
+function ocrPick(id) {
+  const it = getItem(id), o = UI.ocr; if (!it || !o) return;
+  if ($('ocr-learn')?.checked) {
+    if (o.p.ref && !refsOf(it).includes(o.p.ref)) { it.ref = [it.ref, o.p.ref].filter(Boolean).join(', '); persist(); toast(`已記住 REF ${o.p.ref}`, 'ok'); }
+    else if (!o.p.ref && !refsOf(it).length) {
+      const line = (o.p.text.split('\n').map(s => s.trim()).find(s => ocrWords(s).length) || '').slice(0, 60);
+      if (line && !(it.alias || '').includes(line)) { it.alias = [it.alias, line].filter(Boolean).join(' / '); persist(); }
+    }
+  }
+  closeModal();
+  const p = { expDate: o.p.expDate, lot: o.p.lot };
+  if (scanConfirmOn()) confirmScan(it, p, 'ocr'); else applyAction(it, UI.mode, { expDate: p.expDate, source: 'ocr' });
+}
+
 /* ===================== 未知條碼：一鍵綁定 ===================== */
 function openUnknown(p) {
   beep('warn'); vibrate([60, 50, 60]);
@@ -1030,7 +1201,7 @@ function openUnknown(p) {
 }
 function bindListHtml(q) {
   q = q.trim().toLowerCase();
-  const list = DB.items.filter(it => !q || (it.name + ' ' + it.spec + ' ' + it.category).toLowerCase().includes(q));
+  const list = DB.items.filter(it => !q || (it.name + ' ' + it.spec + ' ' + it.category + ' ' + (it.ref || '') + ' ' + (it.alias || '')).toLowerCase().includes(q));
   if (!list.length) return '<div class="text-slate-400 text-sm p-2">無符合的耗材</div>';
   return list.map(it => `<button onclick="App.bindTo('${it.id}')" class="w-full text-left p-3 rounded-lg bg-slate-50 hover:bg-blue-50 active:bg-blue-100 border">
     <div class="font-bold">${esc(it.name)}</div><div class="text-sm text-blue-700 font-bold">${esc(it.spec)} <span class="text-slate-500 font-normal">・${esc(catShort(it.category))}・庫存 ${stockOf(it)}</span></div></button>`).join('');
@@ -1130,6 +1301,8 @@ function openItemForm(id, preset = {}, after = null) {
       <label class="block"><span class="font-bold">品名 *</span><input id="if-name" required class="${inp}" value="${esc(it.name)}" placeholder="例如：XIENCE Skypoint 塗藥支架"></label>
       <label class="block"><span class="font-bold">尺寸 / 規格</span><input id="if-spec" class="${inp}" value="${esc(it.spec)}" placeholder="例如：2.75 x 18mm、6F"></label>
       <p class="text-xs text-slate-500 -mt-2">不同尺寸規格請建立為獨立品項。</p>
+      <label class="block"><span class="font-bold">🔤 REF 型號（標籤上 REF 後面的編號）</span><input id="if-ref" class="${inp} font-mono" value="${esc(it.ref || '')}" placeholder="例如：PAGH18M371、610132（多個用逗號分隔）" autocapitalize="characters" autocomplete="off"></label>
+      <label class="block"><span class="font-bold">🔤 英文名稱 / 別名（拍照辨識文字用）</span><input id="if-alias" class="${inp}" value="${esc(it.alias || '')}" placeholder="例如：ASAHI Astato 30、Angio-Seal VIP"></label>
       <label class="block"><span class="font-bold">分類</span><select id="if-cat" class="${inp} bg-white">${[...cats(), ...(it.category && !cats().includes(it.category) ? [it.category] : [])].map(c => `<option ${c === it.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
       <div><span class="font-bold">條碼識別碼（GTIN 14 碼 / 自製代碼）</span>
         <div class="flex gap-1.5"><input id="if-gtin" class="${inp} font-mono" value="${esc(it.gtin)}" placeholder="可留空・可用掃描槍刷" autocomplete="off" autocapitalize="off"
@@ -1294,7 +1467,7 @@ function saveItem(e, id) {
   const data = normalizeItem(Object.assign(clone(base), {
     name, spec: $('if-spec').value.trim(), category: $('if-cat').value, gtin, codes,
     vendorId: $('if-vendor').value, safetyStock: $('if-safety').value, orderQty: $('if-order').value,
-    batches: Object.entries(merged).map(([expDate, qty]) => ({ expDate, qty })), looseQty: $('if-loose').value, hospCode, note: $('if-note').value.trim()
+    batches: Object.entries(merged).map(([expDate, qty]) => ({ expDate, qty })), looseQty: $('if-loose').value, hospCode, ref: $('if-ref').value.trim(), alias: $('if-alias').value.trim(), note: $('if-note').value.trim()
   }));
   if (id) DB.items[DB.items.findIndex(i => i.id === id)] = data; else DB.items.push(data);
   persist(); closeModal();
@@ -1967,7 +2140,7 @@ function renderNoBar() {
     });
     const words = raw.trim().toLowerCase().split(/\s+/).map(normSearch).filter(Boolean);
     list = DB.items.filter(it => {
-      const hay = normSearch([it.name, it.spec, it.category, it.gtin, ...it.codes, it.hospCode, getVendor(it.vendorId)?.name, it.note].join(' '));
+      const hay = normSearch([it.name, it.spec, it.category, it.gtin, ...it.codes, it.hospCode, it.ref, it.alias, getVendor(it.vendorId)?.name, it.note].join(' '));
       return words.every(w => hay.includes(w));
     }).sort((a, b) => a.name.localeCompare(b.name) || a.spec.localeCompare(b.spec, undefined, { numeric: true })).slice(0, 40);
     $('pick-title').textContent = `🔍 搜尋結果（${list.length}）`;
@@ -2119,7 +2292,7 @@ function catReset() {
 }
 
 /* ===================== 帳號分頁：帳號與成員 ＋ 使用者操作紀錄 ===================== */
-const SRC_LABEL = { camera: '📷 掃描', manual: '⌨️ 輸入', quick: '⚡ 快速', list: '✋ 列表', arrival: '📥 到貨', scan: '📷 掃描', kit: '🧰 套包', adjust: '✏️ 另外補貨', undo: '↩️ 復原' };
+const SRC_LABEL = { camera: '📷 掃描', manual: '⌨️ 輸入', quick: '⚡ 快速', list: '✋ 列表', arrival: '📥 到貨', scan: '📷 掃描', kit: '🧰 套包', adjust: '✏️ 另外補貨', undo: '↩️ 復原', ocr: '🔤 文字辨識' };
 function renderAccount() {
   const sub = Cloud.on ? (UI.acctTab || 'members') : 'logs';
   const tabs = Cloud.on ? [['members', '👤 帳號與成員'], ['logs', '📝 操作紀錄']] : [['logs', '📝 操作紀錄']];
@@ -2535,6 +2708,7 @@ window.App = {
   setAcctTab: t => { UI.acctTab = t; renderAccount(); window.scrollTo({ top: 0 }); },
   setAct: (k, v) => { UI.actFilter[k] = v; renderAccount(); },
   groupOrder, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
+  ocrPhoto, ocrPick, ocrRematch, ocrSearch, ocrCreate,
   setTab, scanPhoto, setFilter, toggleCamera, manualSubmit, undo, closeModal,
   openDetail, openItemForm, saveItem, deleteItem, addBatchRow: () => $('if-batches').insertAdjacentHTML('beforeend', batchRowHtml()),
   openVendorForm, saveVendor, deleteVendor, togglePending,
