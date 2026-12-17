@@ -2711,6 +2711,17 @@ function matchVendor(v) {
   const n = normName(v.name);
   return DB.vendors.find(x => normName(x.name) === n) || null;   // 名稱完全相同才視為同一家（避免把不同部門的同一廠牌合在一起）
 }
+function guessVendor(v) {
+  // 名稱不完全相同時：用品牌字（第一個英文字）＋是否含「冠狀/周邊…」猜現有代理商；剛好只有一家才自動選
+  const w = (String(v?.name || '').match(/[A-Za-z]{3,}/) || [''])[0].toLowerCase();
+  if (!w) return null;
+  const tag = (String(v.name).match(/[\u4e00-\u9fff]+/) || [''])[0];
+  const c = DB.vendors.filter(x => x.name.toLowerCase().includes(w));
+  if (!tag) return c.length === 1 ? c[0] : null;
+  const t = c.filter(x => x.name.includes(tag));
+  if (t.length === 1) return t[0];
+  return (!t.length && c.length === 1 && !/[\u4e00-\u9fff]/.test(c[0].name)) ? c[0] : null;
+}
 function matchCategory(c) {
   if (!c) return cats()[0];
   if (cats().includes(c)) return c;
@@ -2727,7 +2738,7 @@ function mergePreview(d, fname, choice) {
   // choice：檔案中的代理商 id → 'new'（新增）或現有代理商 id；預設：名稱完全相同就對到現有的，否則新增
   UI.mergeSrc = { d, fname };
   choice = choice || {};
-  (d.vendors || []).forEach(v => { if (!(v.id in choice)) choice[v.id] = matchVendor(v)?.id || 'new'; });
+  (d.vendors || []).forEach(v => { if (!(v.id in choice)) choice[v.id] = matchVendor(v)?.id || guessVendor(v)?.id || 'new'; });
   UI.mergeChoice = choice;
   const vmap = {}, newVendors = [];
   (d.vendors || []).forEach(v => {
