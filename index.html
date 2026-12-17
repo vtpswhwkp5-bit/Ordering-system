@@ -1601,7 +1601,7 @@ function buildOrderText(vendor, items) {
   L.push('');
   L.push(`共 ${rows.length} 項，合計 ${total} 件`);
   L.push(`叫貨日期：${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`);
-  L.push('再麻煩回覆預計到貨時間，謝謝！');
+  L.push('謝謝！');
   return { text: L.join('\n'), count: rows.length };
 }
 function renderOrder() {
