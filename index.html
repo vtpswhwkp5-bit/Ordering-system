@@ -2648,10 +2648,6 @@ function renderAdmin() {
       <button onclick="document.getElementById('merge-file').click()" class="w-full h-11 rounded-xl bg-emerald-600 text-white font-extrabold text-base">➕ 合併匯入耗材（不覆蓋現有資料）</button>
       <p class="text-xs text-slate-500 mt-1">只新增檔案裡「還沒有」的耗材與代理商；已存在的（條碼或品名＋規格相同）會略過，庫存與紀錄都不受影響。</p>
     </div>
-    <div class="grid grid-cols-2 gap-2 pt-2">
-      <button onclick="App.resetSample()" class="h-10 rounded-xl bg-slate-100 font-bold">載入範例資料</button>
-      <button onclick="App.clearAll()" class="h-10 rounded-xl bg-red-100 text-red-700 font-bold">清空所有資料</button>
-    </div>
   </div>`;
 }
 function setSetting(k, v) { DB.settings[k] = k === 'warnDays' ? Math.max(1, parseInt(v) || 90) : k === 'orderCycle' ? Math.max(1, parseInt(v) || 3) : String(v).trim(); persist(); toast('設定已儲存', 'ok'); refreshAll(); }
