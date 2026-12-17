@@ -72,7 +72,7 @@
         <input id="pick-q" oninput="App.renderNoBar()" autocomplete="off" placeholder="🔍 搜尋耗材（品名、尺寸、分類、廠商）" class="w-full h-10 border-2 border-slate-300 rounded-xl pl-3 pr-10 focus:border-blue-500 outline-none">
         <button id="pick-clear" onclick="App.clearPick()" class="hidden absolute right-1 top-1 w-8 h-8 rounded-lg bg-slate-100 text-slate-500 font-bold">✕</button>
       </div>
-      <div class="flex items-center justify-between mt-2 mb-0.5">
+      <div id="pick-head" class="hidden flex items-center justify-between mt-2 mb-0.5">
         <h2 id="pick-title" class="font-extrabold text-sm"></h2>
         <span class="text-xs text-slate-400">庫存</span>
       </div>
@@ -2168,13 +2168,15 @@ function renderNoBar() {
     }).sort((a, b) => a.name.localeCompare(b.name) || a.spec.localeCompare(b.spec, undefined, { numeric: true })).slice(0, 40);
     $('pick-title').textContent = `🔍 搜尋結果（${list.length}）`;
   } else {
-    kits = DB.kits;
-    list = DB.items.filter(isNoBarcode);
-    $('pick-title').textContent = DB.kits.length ? '🧰 套包 ＋ ⚡ 無條碼耗材' : '⚡ 無條碼耗材';
+    // 搜尋欄空白時不顯示任何清單（已取消「無條碼耗材」預設清單，讓頁面保持簡潔）
+    $('pick-head').classList.add('hidden');
+    $('scan-nobar').innerHTML = '';
+    return;
   }
-  if (q) $('pick-title').textContent = `🔍 搜尋結果（${list.length + kits.length}）`;
+  $('pick-head').classList.remove('hidden');
+  $('pick-title').textContent = `🔍 搜尋結果（${list.length + kits.length}）`;
   $('scan-nobar').innerHTML = (kits.length || list.length) ? kits.map(kitRowHtml).join('') + list.map(quickRowHtml).join('')
-    : `<div class="text-slate-400 text-sm py-2">${q ? '找不到符合的耗材或套包' : '尚無無條碼耗材（可在上方搜尋任何耗材）'}</div>`;
+    : `<div class="text-slate-400 text-sm py-2">找不到符合的耗材或套包</div>`;
 }
 function renderStock() {
   // 廠商選單（最上層）
