@@ -2723,9 +2723,23 @@ function itemExists(it) {
     || (refsOf(it).length && refsOf(o).some(r => refsOf(it).includes(r)))
     || (normName(o.name) === normName(it.name) && normName(o.spec) === normName(it.spec))) || null;
 }
-function mergePreview(d, fname) {
+function mergePreview(d, fname, choice) {
+  // choice：檔案中的代理商 id → 'new'（新增）或現有代理商 id；預設：名稱完全相同就對到現有的，否則新增
+  UI.mergeSrc = { d, fname };
+  choice = choice || {};
+  (d.vendors || []).forEach(v => { if (!(v.id in choice)) choice[v.id] = matchVendor(v)?.id || 'new'; });
+  UI.mergeChoice = choice;
   const vmap = {}, newVendors = [];
-  (d.vendors || []).forEach(v => { const ex = matchVendor(v); if (ex) vmap[v.id] = ex.id; else { const nv = { ...v, id: uid('v_') }; newVendors.push(nv); vmap[v.id] = nv.id; } });
+  (d.vendors || []).forEach(v => {
+    if (choice[v.id] !== 'new' && getVendor(choice[v.id])) vmap[v.id] = choice[v.id];
+    else { const nv = { ...v, id: uid('v_') }; newVendors.push(nv); vmap[v.id] = nv.id; }
+  });
+  const vendorPicker = (d.vendors || []).filter(v => d.items.some(i => i.vendorId === v.id)).map(v => `
+      <label class="block bg-slate-50 border rounded-xl p-2"><span class="text-xs font-bold text-slate-600">檔案中的代理商「${esc(v.name)}」要放到：</span>
+        <select onchange="App.mergeVendor('${esc(v.id)}', this.value)" class="w-full h-10 mt-1 border-2 border-slate-300 rounded-lg px-2 bg-white font-bold">
+          <option value="new" ${choice[v.id] === 'new' ? 'selected' : ''}>➕ 新增代理商「${esc(v.name)}」</option>
+          ${[...DB.vendors].sort((a, b) => a.name.localeCompare(b.name)).map(x => `<option value="${x.id}" ${choice[v.id] === x.id ? 'selected' : ''}>🏢 ${esc(x.name)}</option>`).join('')}
+        </select></label>`).join('');
   const adds = [], skips = [];
   d.items.forEach(raw => {
     const it = normalizeItem({ ...raw, id: uid('i_') });
@@ -2739,6 +2753,7 @@ function mergePreview(d, fname) {
     const ch = [];
     if (it.ref && !ex.ref) ch.push(['ref', it.ref, 'REF']);
     if (it.gtin && !ex.gtin) ch.push(['gtin', it.gtin, 'UDI-DI']);
+    else if (it.gtin && !allCodes(ex).some(c => normCode(c) === normCode(it.gtin))) ch.push(['addCode', it.gtin, '加綁 UDI-DI']);   // 原條碼保留，另外加綁
     if (it.hospCode && !ex.hospCode) ch.push(['hospCode', it.hospCode, '院內碼']);
     if (it.vendorId && it.vendorId !== ex.vendorId) ch.push(['vendorId', it.vendorId, '代理商']);
     if (it.category && it.category !== ex.category) ch.push(['category', it.category, '類別']);
@@ -2749,6 +2764,7 @@ function mergePreview(d, fname) {
   openModal({ key: 'merge', dismissable: false, render: () => `
     <div class="p-4 rounded-t-2xl bg-emerald-600 text-white"><h2 class="text-xl font-extrabold">➕ 合併匯入</h2><div class="text-sm opacity-90">${esc(fname || '')}</div></div>
     <div class="p-4 space-y-2 text-sm">
+      ${vendorPicker}
       <div class="font-bold">將新增 <span class="text-emerald-700 text-lg">${adds.length}</span> 項耗材${newVendors.length ? `、${newVendors.length} 家代理商` : ''}${newCats.length ? `、${newCats.length} 個類別` : ''}</div>
       <div class="max-h-56 overflow-y-auto divide-y border rounded-xl">${adds.map(it => `<div class="px-2 py-1.5"><b>${esc(it.name)}</b> <span class="text-blue-700 font-bold">${esc(it.spec)}</span>
         <div class="text-xs text-slate-500">${esc(it.category)}・${esc(getVendor(it.vendorId)?.name || newVendors.find(v => v.id === it.vendorId)?.name || '未指定代理商')}・${it.gtin ? '<span class="font-mono">' + esc(it.gtin) + '</span>' : '<span class="text-amber-700">尚無條碼（第一次掃描時綁定）</span>'}</div></div>`).join('') || '<div class="p-2 text-slate-400">沒有需要新增的耗材</div>'}</div>
@@ -2767,7 +2783,7 @@ function mergeDo() {
   const doUpd = !!$('mg-upd')?.checked;
   const upd = doUpd ? m.updates : [];
   if (upd.length) pushUndo(upd.map(u => u.ex), `合併匯入更新 ${upd.length} 項`);
-  upd.forEach(u => { const cur = getItem(u.ex.id); if (cur) u.ch.forEach(([k, v]) => { cur[k] = v; }); });
+  upd.forEach(u => { const cur = getItem(u.ex.id); if (cur) u.ch.forEach(([k, v]) => { if (k === 'addCode') { cur.codes = [...(cur.codes || []), v]; } else cur[k] = v; }); });
   const usedV = new Set([...m.adds.map(i => i.vendorId), ...upd.flatMap(u => u.ch.filter(c => c[0] === 'vendorId').map(c => c[1]))]);
   m.newVendors.filter(v => usedV.has(v.id)).forEach(v => DB.vendors.push(Object.assign({ name: '', rep: '', phone: '', line: '', lineGroup: '', lineGroupName: '', note: '' }, v)));
   const newCats = [...new Set([...m.adds.map(i => i.category), ...upd.flatMap(u => u.ch.filter(c => c[0] === 'category').map(c => c[1]))].filter(c => c && !cats().includes(c)))];
@@ -2864,6 +2880,7 @@ window.App = {
   miToggle: (k, open) => { if ((UI.miQ || '').trim()) return; UI.miOpen = UI.miOpen || {}; UI.miOpen[k] = open; },   // 搜尋時自動展開的不記住
   setAcctTab: t => { UI.acctTab = t; renderAccount(); window.scrollTo({ top: 0 }); },
   setAct: (k, v) => { UI.actFilter[k] = v; renderAccount(); },
+  mergeVendor: (fid, val) => { const c = { ...(UI.mergeChoice || {}), [fid]: val }; mergePreview(UI.mergeSrc.d, UI.mergeSrc.fname, c); },
   mergeFile, mergeDo, groupOrderTap, lineOrderTap, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
   ocrPhoto, ocrPick, ocrRematch, ocrSearch, ocrCreate,
   setTab, scanPhoto, setFilter, toggleCamera, manualSubmit, undo, closeModal,
