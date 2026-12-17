@@ -1666,8 +1666,8 @@ function renderOrder() {
         <pre class="whitespace-pre-wrap bg-slate-50 rounded-xl p-3 text-sm">${esc(text)}</pre></details>
       <div class="p-3 pt-0 grid grid-cols-2 gap-2">
         <button onclick="App.copyOrder('${gid}')" class="h-11 rounded-xl bg-blue-600 text-white font-extrabold text-base">📋 一鍵複製叫貨單</button>
-        <button onclick="App.lineOrder('${gid}')" class="h-11 rounded-xl bg-green-500 text-white font-extrabold text-base">💬 傳到 LINE</button>
-        ${lineGroupUrl(v) ? `<button onclick="App.groupOrder('${gid}')" class="col-span-2 h-11 rounded-xl bg-green-700 text-white font-extrabold text-base">👥 複製叫貨單並開啟 LINE 群組${v.lineGroupName ? `<div class="text-[11px] font-bold opacity-90 -mt-0.5">${esc(v.lineGroupName)}</div>` : ''}</button>` : ''}
+        <a href="https://line.me/R/msg/text/" target="_blank" rel="noopener" onclick="return App.lineOrderTap(event, '${gid}')" class="h-11 rounded-xl bg-green-500 text-white font-extrabold text-base flex items-center justify-center">💬 傳到 LINE</a>
+        ${lineGroupUrl(v) ? `<a href="${esc(lineGroupUrl(v))}" target="_blank" rel="noopener" onclick="return App.groupOrderTap(event, '${gid}')" class="col-span-2 min-h-[2.75rem] py-1 rounded-xl bg-green-700 text-white font-extrabold text-base flex flex-col items-center justify-center">👥 複製叫貨單並開啟 LINE 群組${v.lineGroupName ? `<div class="text-[11px] font-bold opacity-90 -mt-0.5">${esc(v.lineGroupName)}</div>` : ''}</a>` : ''}
         <button onclick="App.openArrival('${gid}')" class="col-span-2 h-11 rounded-xl bg-emerald-600 text-white font-extrabold text-base">✅ 確認到貨並入庫</button>
       </div></div>`;
   }).join('') + skippedHtml;
@@ -1705,30 +1705,40 @@ function lineGroupUrl(v) { return extractUrl(v?.lineGroup || ''); }
 /** 在點擊當下同步複製（手機切到 LINE 之前一定要先完成）並打開連結 */
 function copyNow(text) {
   let ok = false;
+  try { if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).catch(() => { }); ok = true; } } catch (e) { }
   try {
-    const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
-    document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length); ok = document.execCommand('copy'); ta.remove();
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.contentEditable = 'true';
+    ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px;';
+    document.body.appendChild(ta);
+    const r = document.createRange(); r.selectNodeContents(ta);
+    const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    ta.setSelectionRange(0, text.length);
+    ok = document.execCommand('copy') || ok;
+    sel.removeAllRanges(); ta.remove();
   } catch (e) { }
-  try { navigator.clipboard?.writeText(text).catch(() => { }); ok = true; } catch (e) { }
   return ok;
 }
 function openUrl(url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); }
-function groupOrder(gid) {
-  const g = groupById(gid); if (!g) return;
-  const url = lineGroupUrl(g.vendor); if (!url) { toast('這家代理商還沒設定 LINE 群組連結', 'err'); return; }
+function groupOrderTap(e, gid) {
+  const g = groupById(gid);
+  const url = g && lineGroupUrl(g.vendor);
+  if (!g || !url) { e.preventDefault(); toast('這家代理商還沒設定 LINE 群組連結', 'err'); return false; }
   const { text, count } = buildOrderText(g.vendor, g.items);
-  if (!count) { toast('叫貨數量皆為 0', 'warn'); return; }
+  if (!count) { e.preventDefault(); toast('叫貨數量皆為 0', 'warn'); return false; }
   const ok = copyNow(text);
-  markOrdered(g);
+  e.currentTarget.href = url;
   toast(ok ? '📋 叫貨單已複製，在群組輸入框長按「貼上」送出' : '⚠️ 自動複製失敗，請先按「一鍵複製叫貨單」', ok ? 'ok' : 'err');
-  setTimeout(() => openUrl(url), 150);
+  setTimeout(() => markOrdered(g), 800);
+  return true;   // 讓瀏覽器照一般連結開啟 LINE
 }
-function lineOrder(gid) {
-  const g = groupById(gid); if (!g) return;
+function lineOrderTap(e, gid) {
+  const g = groupById(gid); if (!g) { e.preventDefault(); return false; }
   const { text, count } = buildOrderText(g.vendor, g.items);
-  if (!count) { toast('叫貨數量皆為 0', 'warn'); return; }
-  markOrdered(g);
-  window.open('https://line.me/R/msg/text/?' + encodeURIComponent(text), '_blank');
+  if (!count) { e.preventDefault(); toast('叫貨數量皆為 0', 'warn'); return false; }
+  e.currentTarget.href = 'https://line.me/R/msg/text/?' + encodeURIComponent(text);
+  setTimeout(() => markOrdered(g), 800);
+  return true;
 }
 /**
  * 確認到貨：每項可勾選「有到 / 沒到」。
@@ -2830,7 +2840,7 @@ window.App = {
   miToggle: (k, open) => { if ((UI.miQ || '').trim()) return; UI.miOpen = UI.miOpen || {}; UI.miOpen[k] = open; },   // 搜尋時自動展開的不記住
   setAcctTab: t => { UI.acctTab = t; renderAccount(); window.scrollTo({ top: 0 }); },
   setAct: (k, v) => { UI.actFilter[k] = v; renderAccount(); },
-  mergeFile, mergeDo, groupOrder, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
+  mergeFile, mergeDo, groupOrderTap, lineOrderTap, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
   ocrPhoto, ocrPick, ocrRematch, ocrSearch, ocrCreate,
   setTab, scanPhoto, setFilter, toggleCamera, manualSubmit, undo, closeModal,
   openDetail, openItemForm, saveItem, deleteItem, addBatchRow: () => $('if-batches').insertAdjacentHTML('beforeend', batchRowHtml()),
@@ -2843,7 +2853,7 @@ window.App = {
   renderNoBar, clearPick: () => { $('pick-q').value = ''; renderNoBar(); $('pick-q').focus(); },
   quick: id => { initAudio(); applyAction(getItem(id), UI.mode, { source: 'quick' }); },
   filterBind: q => { $('bind-list').innerHTML = bindListHtml(q); }, bindTo, createFromScan,
-  setDraft, copyOrder, lineOrder, openArrival, confirmArrival, arrToggle, arrSelectAll, arrCount, copy,
+  setDraft, copyOrder, openArrival, confirmArrival, arrToggle, arrSelectAll, arrCount, copy,
   setSetting, exportJSON, importJSON, resetSample, clearAll, printLabels, nextNoBarCode,
   noBarIds: () => DB.items.filter(isNoBarcode).map(i => i.id),
   _parseBarcode: parseBarcode
