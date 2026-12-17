@@ -1597,7 +1597,7 @@ function buildOrderText(vendor, items) {
   L.push(`${vendor?.rep ? vendor.rep + ' 您好' : (vendor ? vendor.name + ' 您好' : '您好')}：`);
   L.push(`這裡是${s.hospital ? s.hospital + ' ' : ''}${s.unit || '心導管室'}，麻煩協助叫貨，品項如下：`);
   L.push('');
-  rows.forEach((r, i) => L.push(`${i + 1}. ${r.it.name}${r.it.spec ? '｜' + r.it.spec : ''}${r.it.ref ? '（REF ' + r.it.ref + '）' : ''}${r.it.hospCode ? '（院內碼 ' + r.it.hospCode + '）' : ''} × ${r.q}`));
+  rows.forEach((r, i) => L.push(`${i + 1}. ${r.it.name}${r.it.spec ? '｜' + r.it.spec : ''} × ${r.q}`));   // 叫貨單只列品名、尺寸、數量
   L.push('');
   L.push(`共 ${rows.length} 項，合計 ${total} 件`);
   L.push(`叫貨日期：${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`);
