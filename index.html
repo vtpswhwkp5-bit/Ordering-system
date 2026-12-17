@@ -137,6 +137,7 @@
 <div id="flash" class="fixed inset-0 z-[90]"></div>
 <div id="print-area"></div>
 <input type="file" id="import-file" class="hidden" onchange="App.importJSON(this)">
+<input type="file" id="merge-file" class="hidden" onchange="App.mergeFile(this)">
 
 <script>
 'use strict';
@@ -883,6 +884,7 @@ function confirmScan(item, p, source) {
         <div class="text-xs font-bold text-slate-500">${esc(catShort(item.category))}${v ? '・' + esc(v.name) : ''}</div>
         <div class="text-xl font-extrabold leading-tight">${esc(item.name)}</div>
         <div class="text-3xl font-black text-blue-700 leading-tight">${esc(item.spec || '（未填規格）')}</div>
+        ${item.ref ? `<div class="text-sm text-slate-600">REF <b class="font-mono">${esc(item.ref)}</b></div>` : ''}
         ${item.hospCode ? `<div class="text-sm text-slate-600">院內碼 <b class="font-mono">${esc(item.hospCode)}</b></div>` : ''}
       </div>
       <div class="grid grid-cols-2 gap-2 text-sm">
@@ -1236,6 +1238,8 @@ function detailHtml(id) {
   <div class="p-4 border-b flex items-start gap-2 sticky top-0 bg-white z-10 rounded-t-2xl">
     <div class="flex-1 min-w-0"><div class="text-xs font-bold text-slate-500">${esc(it.category)}</div>
       <h2 class="text-xl font-extrabold leading-tight">${esc(it.name)}</h2><div class="text-xl text-blue-700 font-extrabold">${esc(it.spec)}</div>
+      ${it.ref ? `<div class="text-sm text-slate-600 mt-0.5">REF：<b class="font-mono">${esc(it.ref)}</b></div>` : ''}
+      ${it.gtin && !/^NO-BAR-/i.test(it.gtin) ? `<div class="text-sm text-slate-600">UDI-DI：<b class="font-mono">${esc(it.gtin)}</b></div>` : ''}
       ${it.hospCode ? `<div class="text-sm text-slate-600 mt-0.5">院內碼：<b class="font-mono">${esc(it.hospCode)}</b></div>` : ''}</div>
     <button onclick="App.closeModal()" class="w-9 h-9 rounded-full bg-slate-100 text-xl shrink-0">✕</button>
   </div>
@@ -1592,7 +1596,7 @@ function buildOrderText(vendor, items) {
   L.push(`${vendor?.rep ? vendor.rep + ' 您好' : (vendor ? vendor.name + ' 您好' : '您好')}：`);
   L.push(`這裡是${s.hospital ? s.hospital + ' ' : ''}${s.unit || '心導管室'}，麻煩協助叫貨，品項如下：`);
   L.push('');
-  rows.forEach((r, i) => L.push(`${i + 1}. ${r.it.name}${r.it.spec ? '｜' + r.it.spec : ''}${r.it.hospCode ? '（院內碼 ' + r.it.hospCode + '）' : ''} × ${r.q}`));
+  rows.forEach((r, i) => L.push(`${i + 1}. ${r.it.name}${r.it.spec ? '｜' + r.it.spec : ''}${r.it.ref ? '（REF ' + r.it.ref + '）' : ''}${r.it.hospCode ? '（院內碼 ' + r.it.hospCode + '）' : ''} × ${r.q}`));
   L.push('');
   L.push(`共 ${rows.length} 項，合計 ${total} 件`);
   L.push(`叫貨日期：${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`);
@@ -2044,7 +2048,7 @@ function kitCompsHtml() {
 function kitSearchHtml(q) {
   const words = q.trim().toLowerCase().split(/\s+/).map(normSearch).filter(Boolean);
   const list = DB.items.filter(it => {
-    const hay = normSearch([it.name, it.spec, it.category, it.hospCode, getVendor(it.vendorId)?.name].join(' '));
+    const hay = normSearch([it.name, it.spec, it.category, it.hospCode, it.ref, getVendor(it.vendorId)?.name].join(' '));
     return words.every(w => hay.includes(w));
   }).sort((a, b) => catIndex(a.category) - catIndex(b.category) || a.name.localeCompare(b.name) || a.spec.localeCompare(b.spec, undefined, { numeric: true })).slice(0, 40);
   if (!list.length) return '<div class="text-sm text-slate-400 py-2">找不到符合的耗材</div>';
@@ -2097,7 +2101,7 @@ function filteredItems() {
     if (chip === 'pending' && !isOrderCandidate(it)) return false;
     if (qq) {
       const v = getVendor(it.vendorId);
-      const hay = [it.name, it.spec, it.category, it.gtin, ...it.codes, it.hospCode, v?.name, v?.rep, it.note].join(' ').toLowerCase();
+      const hay = [it.name, it.spec, it.category, it.gtin, ...it.codes, it.hospCode, it.ref, it.alias, v?.name, v?.rep, it.note].join(' ').toLowerCase();
       if (!hay.includes(qq)) return false;
     }
     return true;
@@ -2172,7 +2176,7 @@ function renderStock() {
         <div class="text-xs text-slate-500 font-bold">${esc(catShort(it.category))}・${esc(getVendor(it.vendorId)?.name.split(' ')[0] || '未指定')}</div>
         <div class="font-extrabold leading-tight">${esc(it.name)}</div>
         <div class="text-blue-700 font-extrabold">${esc(it.spec)}</div>
-        ${it.hospCode ? `<div class="text-xs text-slate-600">院內碼 <b class="font-mono">${esc(it.hospCode)}</b></div>` : ''}
+        ${it.ref || it.hospCode ? `<div class="text-xs text-slate-600">${it.ref ? `REF <b class="font-mono">${esc(it.ref)}</b>` : ''}${it.ref && it.hospCode ? '・' : ''}${it.hospCode ? `院內碼 <b class="font-mono">${esc(it.hospCode)}</b>` : ''}</div>` : ''}
         <div class="flex flex-wrap gap-1 mt-1">${itemBadges(it)}</div>
       </div>
       <div class="flex items-center gap-1 shrink-0">
@@ -2576,6 +2580,10 @@ function renderAdmin() {
     <button onclick="App.exportJSON()" class="w-full h-11 rounded-xl bg-emerald-600 text-white font-extrabold text-base">⬇️ 匯出 JSON 備份</button>
     <button onclick="document.getElementById('import-file').click()" class="w-full h-11 rounded-xl bg-blue-600 text-white font-extrabold text-base">⬆️ 匯入還原（選擇備份檔）</button>
     <button onclick="App.openPasteImport()" class="w-full h-9 rounded-xl bg-slate-100 font-bold text-sm text-slate-600">選不到檔案？改用貼上備份內容</button>
+    <div class="border-t pt-2 mt-1">
+      <button onclick="document.getElementById('merge-file').click()" class="w-full h-11 rounded-xl bg-emerald-600 text-white font-extrabold text-base">➕ 合併匯入耗材（不覆蓋現有資料）</button>
+      <p class="text-xs text-slate-500 mt-1">只新增檔案裡「還沒有」的耗材與代理商；已存在的（條碼或品名＋規格相同）會略過，庫存與紀錄都不受影響。</p>
+    </div>
     <div class="grid grid-cols-2 gap-2 pt-2">
       <button onclick="App.resetSample()" class="h-10 rounded-xl bg-slate-100 font-bold">載入範例資料</button>
       <button onclick="App.clearAll()" class="h-10 rounded-xl bg-red-100 text-red-700 font-bold">清空所有資料</button>
@@ -2620,6 +2628,89 @@ function importText(text, name) {
       try { swapDB(normalizeDB(d)); toast(`匯入完成：耗材 ${DB.items.length} 項`, 'ok'); refreshAll(); }
       catch (e) { toast('匯入失敗：' + e.message, 'err'); }
     } });
+}
+/* ===================== 合併匯入（只新增，不覆蓋） ===================== */
+function mergeFile(input) {
+  const f = input.files[0]; input.value = ''; if (!f) return;
+  const r = new FileReader();
+  r.onerror = () => toast('無法讀取檔案', 'err');
+  r.onload = () => {
+    let d; try { d = JSON.parse(String(r.result || '').replace(/^\uFEFF/, '')); } catch (e) { toast('檔案不是有效的 JSON', 'err'); return; }
+    if (!d || !Array.isArray(d.items)) { toast('檔案裡沒有耗材資料（items）', 'err'); return; }
+    mergePreview(d, f.name);
+  };
+  r.readAsText(f, 'utf-8');
+}
+const normName = t => normSearch(t).replace(/[^\p{L}\p{N}.]/gu, '');
+function matchVendor(v) {
+  if (!v) return null;
+  const n = normName(v.name);
+  return DB.vendors.find(x => normName(x.name) === n) || null;   // 名稱完全相同才視為同一家（避免把不同部門的同一廠牌合在一起）
+}
+function matchCategory(c) {
+  if (!c) return cats()[0];
+  if (cats().includes(c)) return c;
+  const head = normName(String(c).split(/\s+/)[0]);
+  return cats().find(x => normName(x.split(/\s+/)[0]) === head) || c;
+}
+function itemExists(it) {
+  const keys = allCodes(it).map(normCode);
+  return DB.items.find(o => (keys.length && allCodes(o).some(c => keys.includes(normCode(c))))
+    || (refsOf(it).length && refsOf(o).some(r => refsOf(it).includes(r)))
+    || (normName(o.name) === normName(it.name) && normName(o.spec) === normName(it.spec))) || null;
+}
+function mergePreview(d, fname) {
+  const vmap = {}, newVendors = [];
+  (d.vendors || []).forEach(v => { const ex = matchVendor(v); if (ex) vmap[v.id] = ex.id; else { const nv = { ...v, id: uid('v_') }; newVendors.push(nv); vmap[v.id] = nv.id; } });
+  const adds = [], skips = [];
+  d.items.forEach(raw => {
+    const it = normalizeItem({ ...raw, id: uid('i_') });
+    it.category = matchCategory(raw.category);
+    it.vendorId = vmap[raw.vendorId] || '';
+    const ex = itemExists(it);
+    if (ex) skips.push({ it, ex }); else adds.push(it);
+  });
+  // 已存在的品項：要補上／更新的內容
+  const updates = skips.map(({ it, ex }) => {
+    const ch = [];
+    if (it.ref && !ex.ref) ch.push(['ref', it.ref, 'REF']);
+    if (it.gtin && !ex.gtin) ch.push(['gtin', it.gtin, 'UDI-DI']);
+    if (it.hospCode && !ex.hospCode) ch.push(['hospCode', it.hospCode, '院內碼']);
+    if (it.vendorId && it.vendorId !== ex.vendorId) ch.push(['vendorId', it.vendorId, '代理商']);
+    if (it.category && it.category !== ex.category) ch.push(['category', it.category, '類別']);
+    return { ex, ch };
+  }).filter(u => u.ch.length);
+  UI.mergeData = { adds, newVendors, updates };
+  const newCats = [...new Set(adds.map(i => i.category).filter(c => !cats().includes(c)))];
+  openModal({ key: 'merge', dismissable: false, render: () => `
+    <div class="p-4 rounded-t-2xl bg-emerald-600 text-white"><h2 class="text-xl font-extrabold">➕ 合併匯入</h2><div class="text-sm opacity-90">${esc(fname || '')}</div></div>
+    <div class="p-4 space-y-2 text-sm">
+      <div class="font-bold">將新增 <span class="text-emerald-700 text-lg">${adds.length}</span> 項耗材${newVendors.length ? `、${newVendors.length} 家代理商` : ''}${newCats.length ? `、${newCats.length} 個類別` : ''}</div>
+      <div class="max-h-56 overflow-y-auto divide-y border rounded-xl">${adds.map(it => `<div class="px-2 py-1.5"><b>${esc(it.name)}</b> <span class="text-blue-700 font-bold">${esc(it.spec)}</span>
+        <div class="text-xs text-slate-500">${esc(it.category)}・${esc(getVendor(it.vendorId)?.name || newVendors.find(v => v.id === it.vendorId)?.name || '未指定代理商')}・${it.gtin ? '<span class="font-mono">' + esc(it.gtin) + '</span>' : '<span class="text-amber-700">尚無條碼（第一次掃描時綁定）</span>'}</div></div>`).join('') || '<div class="p-2 text-slate-400">沒有需要新增的耗材</div>'}</div>
+      ${updates.length ? `<label class="flex items-start gap-2 bg-blue-50 border border-blue-200 rounded-xl p-2"><input id="mg-upd" type="checkbox" checked class="w-5 h-5 mt-0.5 shrink-0">
+        <span><b>同時更新已存在的 ${updates.length} 項</b>（只補空白的 REF／UDI-DI／院內碼，並套用檔案的代理商與類別；庫存不變）
+        <span class="block text-xs text-slate-500 mt-0.5">${updates.map(u => `・${esc(u.ex.name)} ${esc(u.ex.spec)}：${u.ch.map(c => c[2]).join('、')}`).join('<br>')}</span></span></label>` : ''}
+      ${skips.length ? `<details><summary class="cursor-pointer text-slate-600">已存在的品項 ${skips.length} 項</summary><div class="text-xs text-slate-500 mt-1">${skips.map(x => `・${esc(x.it.name)} ${esc(x.it.spec)}（＝${esc(x.ex.name)} ${esc(x.ex.spec)}）`).join('<br>')}</div></details>` : ''}
+      <div class="text-xs text-slate-500">現有耗材、庫存數量與紀錄都不會被更動。</div>
+    </div>
+    <div class="p-4 border-t grid grid-cols-2 gap-2">
+      <button onclick="App.closeModal()" class="h-11 rounded-xl bg-slate-200 font-bold">取消</button>
+      <button onclick="App.mergeDo()" ${adds.length || updates.length ? '' : 'disabled'} class="h-11 rounded-xl bg-emerald-600 text-white font-extrabold disabled:opacity-40">✔ 確認匯入</button></div>` });
+}
+function mergeDo() {
+  const m = UI.mergeData; if (!m) return;
+  const doUpd = !!$('mg-upd')?.checked;
+  const upd = doUpd ? m.updates : [];
+  if (upd.length) pushUndo(upd.map(u => u.ex), `合併匯入更新 ${upd.length} 項`);
+  upd.forEach(u => { const cur = getItem(u.ex.id); if (cur) u.ch.forEach(([k, v]) => { cur[k] = v; }); });
+  const usedV = new Set([...m.adds.map(i => i.vendorId), ...upd.flatMap(u => u.ch.filter(c => c[0] === 'vendorId').map(c => c[1]))]);
+  m.newVendors.filter(v => usedV.has(v.id)).forEach(v => DB.vendors.push(Object.assign({ name: '', rep: '', phone: '', line: '', lineGroup: '', lineGroupName: '', note: '' }, v)));
+  const newCats = [...new Set([...m.adds.map(i => i.category), ...upd.flatMap(u => u.ch.filter(c => c[0] === 'category').map(c => c[1]))].filter(c => c && !cats().includes(c)))];
+  if (newCats.length) DB.settings.categories = [...cats(), ...newCats];
+  m.adds.forEach(it => DB.items.push(it));
+  UI.mergeData = null;
+  persist(); closeModal(); toast(`已新增 ${m.adds.length} 項${upd.length ? `、更新 ${upd.length} 項` : ''}`, 'ok'); refreshAll();
 }
 function openPasteImport() {
   openModal({ key: 'pasteimport', dismissable: false, render: () => `
@@ -2707,7 +2798,7 @@ window.App = {
   gtinKey, gtinNormalize, scanIntoGtin, scanToAdd, codePhoto, codeDoneNow: v => UI.codeDone && UI.codeDone(v),
   setAcctTab: t => { UI.acctTab = t; renderAccount(); window.scrollTo({ top: 0 }); },
   setAct: (k, v) => { UI.actFilter[k] = v; renderAccount(); },
-  groupOrder, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
+  mergeFile, mergeDo, groupOrder, importText, openPasteImport, openPdfExport, makePdf, pdfDownload, pdfShare, pdfOpen,
   ocrPhoto, ocrPick, ocrRematch, ocrSearch, ocrCreate,
   setTab, scanPhoto, setFilter, toggleCamera, manualSubmit, undo, closeModal,
   openDetail, openItemForm, saveItem, deleteItem, addBatchRow: () => $('if-batches').insertAdjacentHTML('beforeend', batchRowHtml()),
