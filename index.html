@@ -94,6 +94,7 @@
   <section id="tab-stock" class="tab hidden space-y-3">
     <div class="bg-white rounded-2xl shadow p-3 space-y-2">
       <input id="f-q" oninput="App.setFilter('q', this.value)" placeholder="🔍 搜尋品名 / 尺寸規格 / 條碼 / 代理商" class="w-full h-10 border-2 border-slate-300 rounded-xl px-3 focus:border-blue-500 outline-none">
+      <select id="f-vendor" onchange="App.setFilter('vendor', this.value)" class="w-full h-10 border-2 border-slate-300 rounded-xl px-3 bg-white font-bold"></select>
       <select id="f-cat" onchange="App.setFilter('cat', this.value)" class="w-full h-10 border-2 border-slate-300 rounded-xl px-3 bg-white"></select>
       <div id="f-chips" class="flex flex-wrap gap-2"></div>
     </div>
@@ -172,7 +173,7 @@ const Store = LocalStorageAdapter;
 let DB = null;
 const UI = {
   mode: 'use', tab: 'use',
-  filter: { q: '', cat: '', chip: 'all' },
+  filter: { q: '', vendor: '', cat: '', chip: 'all' },
   undo: [], orderDraft: {}, lastScan: { code: '', t: 0 },
   adminTab: 'data', modals: [], camOn: false, lastResult: null, pendingScan: null, formAfter: null
 };
@@ -2101,9 +2102,17 @@ function deleteKit(id) {
 }
 
 /* ===================== 庫存總覽 ===================== */
+/** 廠商篩選：'' 全部、'none' 未指定、其他為代理商 id */
+function matchVendorFilter(it) {
+  const v = UI.filter.vendor || '';
+  if (!v) return true;
+  if (v === 'none') return !getVendor(it.vendorId);
+  return it.vendorId === v;
+}
 function filteredItems() {
   const { q, cat, chip } = UI.filter, qq = q.trim().toLowerCase();
   return DB.items.filter(it => {
+    if (!matchVendorFilter(it)) return false;
     if (cat && it.category !== cat) return false;
     if (chip === 'low' && !isLow(it)) return false;
     if (chip === 'exp' && !hasExpiring(it)) return false;
@@ -2168,13 +2177,26 @@ function renderNoBar() {
     : `<div class="text-slate-400 text-sm py-2">${q ? '找不到符合的耗材或套包' : '尚無無條碼耗材（可在上方搜尋任何耗材）'}</div>`;
 }
 function renderStock() {
-  const counts = { all: DB.items.length, low: DB.items.filter(isLow).length, exp: DB.items.filter(hasExpiring).length, nobar: DB.items.filter(isNoBarcode).length, pending: DB.items.filter(isOrderCandidate).length };
+  // 廠商選單（最上層）
+  const vsel = $('f-vendor');
+  const unassigned = DB.items.filter(i => !getVendor(i.vendorId)).length;
+  const vendors = [...DB.vendors].sort((a, b) => a.name.localeCompare(b.name)).map(v => ({ v, n: DB.items.filter(i => i.vendorId === v.id).length })).filter(x => x.n);
+  if (UI.filter.vendor && UI.filter.vendor !== 'none' && !vendors.some(x => x.v.id === UI.filter.vendor)) UI.filter.vendor = '';
+  vsel.innerHTML = `<option value="">🏢 全部廠商（${DB.items.length}）</option>` + vendors.map(x => `<option value="${x.v.id}">🏢 ${esc(x.v.name)}（${x.n}）</option>`).join('')
+    + (unassigned ? `<option value="none">未指定廠商（${unassigned}）</option>` : '');
+  vsel.value = UI.filter.vendor || '';
+  const scope = DB.items.filter(matchVendorFilter);            // 選定廠商後的範圍
+  if (UI.filter.vendor && UI.filter.cat && !scope.some(i => i.category === UI.filter.cat)) UI.filter.cat = '';   // 該廠商沒有這個類別
+  const scope2 = scope.filter(it => !UI.filter.cat || it.category === UI.filter.cat);
+  const counts = { all: scope2.length, low: scope2.filter(isLow).length, exp: scope2.filter(hasExpiring).length, nobar: scope2.filter(isNoBarcode).length, pending: scope2.filter(isOrderCandidate).length };
   const chips = [['all', '全部'], ['low', '🔴 需補貨'], ['exp', `⏰ 即期/過期（≤${warnDays()}天）`], ['nobar', '⚡ 無條碼'], ['pending', '🛒 叫貨清單']];
   $('f-chips').innerHTML = chips.map(([k, l]) => `<button onclick="App.setFilter('chip','${k}')" class="h-9 px-3 rounded-full font-bold text-sm border-2 ${UI.filter.chip === k ? 'bg-slate-900 text-white border-slate-900' : 'bg-white border-slate-300'}">${l} <span class="opacity-70">${counts[k]}</span></button>`).join('');
   const sel = $('f-cat');
-  const usedCats = [...cats(), ...new Set(DB.items.map(i => i.category).filter(c => c && !cats().includes(c)))];
+  // 類別選單：只列出所選廠商有的類別
+  const usedCats = [...cats(), ...new Set(scope.map(i => i.category).filter(c => c && !cats().includes(c)))]
+    .filter(c => !UI.filter.vendor || scope.some(i => i.category === c));
   if (UI.filter.cat && !usedCats.includes(UI.filter.cat)) UI.filter.cat = '';
-  sel.innerHTML = '<option value="">全部分類</option>' + usedCats.map(c => `<option value="${esc(c)}">${esc(c)}（${DB.items.filter(i => i.category === c).length}）</option>`).join('');
+  sel.innerHTML = `<option value="">📂 全部類別（${scope.length}）</option>` + usedCats.map(c => `<option value="${esc(c)}">${esc(c)}（${scope.filter(i => i.category === c).length}）</option>`).join('');
   sel.value = UI.filter.cat;
   const list = filteredItems();
   if (!list.length) { $('stock-list').innerHTML = '<div class="bg-white rounded-2xl p-8 text-center text-slate-400">沒有符合條件的耗材</div>'; return; }
