@@ -59,7 +59,7 @@
           <input type="file" accept="image/*" capture="environment" class="hidden" onchange="App.ocrPhoto(this)"></label>
       </div>
       <p id="cam-msg" class="text-sm text-slate-500 mt-2"></p>
-      <label class="flex items-center gap-2 mt-1 text-sm font-bold text-slate-600"><input id="scan-confirm" type="checkbox" class="w-5 h-5" onchange="App.setScanConfirm(this.checked)"> 掃描後先跳出確認視窗（建議開啟）</label>
+      <label class="flex items-center gap-2 mt-1 text-sm font-bold text-slate-600"><input id="scan-confirm" type="checkbox" class="w-5 h-5" onchange="App.setScanConfirm(this.checked)"> 掃描槍／手動輸入也先跳出確認（相機掃描一律會確認）</label>
       <form onsubmit="App.manualSubmit(event)" class="flex gap-2 mt-2">
         <input id="manual-code" autocomplete="off" autocapitalize="off" placeholder="手動輸入或用掃描槍輸入條碼，按 Enter" class="flex-1 min-w-0 h-10 border-2 border-slate-300 rounded-xl px-3 focus:border-blue-500 outline-none">
         <button class="h-10 px-4 rounded-xl bg-slate-800 text-white font-bold shrink-0">送出</button>
@@ -851,7 +851,7 @@ function handleCode(raw, source) {
   if (UI.modals.length) return;              // 確認視窗開著時不接受下一筆
   const p = parseBarcode(raw);
   if (!p.key) return;
-  const ask = scanConfirmOn();
+  const ask = source === 'camera' || scanConfirmOn();   // 相機連續掃描一律先確認，避免同一筆誤掃進去
   const kit = findKitByKey(p.key);
   if (kit) { applyKit(kit, UI.mode, { source, ask }); return; }
   const item = findItemByKey(p.key);
@@ -899,6 +899,7 @@ function confirmScan(item, p, source) {
         ${p.lot ? `<div class="bg-slate-50 rounded-xl p-2 col-span-2"><div class="text-xs text-slate-500">批號</div><div class="font-mono font-bold">${esc(p.lot)}</div></div>` : ''}
       </div>
       ${banner}
+      ${source === 'camera' ? `<div class="text-xs text-slate-500">📷 確認後，同一個條碼要再掃一次（例如第二盒），請先把盒子移開鏡頭再對準。</div>` : ''}
     </div>
     <div class="p-4 pt-0 grid grid-cols-2 gap-2">
       <button onclick="App.scanCancel()" class="h-14 rounded-xl bg-slate-200 text-lg font-extrabold">✖ 取消<div class="text-[11px] font-bold text-slate-500 -mt-0.5">掃錯了，不要${use ? '扣' : '補'}</div></button>
@@ -920,10 +921,18 @@ function scanCancel() {
   $('scan-result').innerHTML = `<div class="bg-slate-100 border-2 border-slate-300 rounded-2xl p-3 text-slate-600 font-bold pop">✖ 已取消，這筆沒有${UI.mode === 'use' ? '扣庫' : '入庫'}</div>`;
   toast('已取消，未異動庫存');
 }
+/* 相機連續掃描的「同一條碼鎖」：條碼一直留在鏡頭前不會重複觸發；
+   要再掃同一個條碼（例如第二盒同尺寸），需先移開鏡頭約 1 秒再對準。 */
+const CAM_RELEASE_MS = 1000;
 function onScanSuccess(text) {
-  const now = Date.now();
-  if (UI.modals.length) return;
-  if (text === UI.lastScan.code && now - UI.lastScan.t < SCAN_DEBOUNCE_MS) return;
+  const now = Date.now(), L = UI.camLock;
+  if (L && L.code === text) {
+    const away = now - L.seen > CAM_RELEASE_MS;
+    L.seen = now;                      // 條碼還在畫面中：持續更新「最後看到時間」
+    if (!away) return;
+  }
+  if (UI.modals.length) return;        // 確認視窗開著時不接受下一筆
+  UI.camLock = { code: text, seen: now };
   UI.lastScan = { code: text, t: now };
   handleCode(text, 'camera');
 }
@@ -1045,7 +1054,7 @@ async function toggleCamera() {
     zxCam = zxCamera('reader', onScanSuccess);
     await zxCam.start();
     UI.camOn = true; updateCamBtn();
-    camMsg(`相機已開啟，可連續掃描（直的、橫的條碼都可以）。同一條碼需間隔 ${SCAN_DEBOUNCE_MS / 1000} 秒才會再次計數。`);
+    camMsg('相機已開啟，可連續掃描（直的、橫的條碼都可以）。每掃一筆都會先跳出品名與尺寸讓你確認；同一個條碼要再掃，請先移開鏡頭再對準。');
     return;
   } catch (e) {
     try { zxCam?.stop(); } catch (_) { } zxCam = null;
@@ -1065,7 +1074,7 @@ async function toggleCamera() {
       await qr.start(back.id, cfg, onScanSuccess, () => { });
     }
     UI.camOn = true;
-    camMsg(`相機已開啟，可連續掃描。同一條碼需間隔 ${SCAN_DEBOUNCE_MS / 1000} 秒才會再次計數。`);
+    camMsg('相機已開啟，可連續掃描。每掃一筆都會先跳出品名與尺寸讓你確認；同一個條碼要再掃，請先移開鏡頭再對準。');
   } catch (e) {
     UI.camOn = false;
     try { qr && qr.clear(); } catch (_) { }
