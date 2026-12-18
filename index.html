@@ -942,6 +942,7 @@ function onScanSuccess(text) {
    載入失敗（例如沒網路）時，自動退回原本的 html5-qrcode。 */
 const ZX_FORMATS = ['code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_39', 'code_93', 'itf', 'codabar', 'databar', 'databar_expanded', 'databar_limited', 'data_matrix', 'qr_code', 'pdf417'];
 let zxDet = null, zxLoad = null;
+const ZX_BOX = { x: 0.1, y: 0.25, w: 0.8, h: 0.5 };   // 掃描框：畫面中間、寬 80%、高 50%
 function loadZX() {
   if (zxDet) return Promise.resolve(zxDet);
   return zxLoad = zxLoad || new Promise((ok, no) => {
@@ -995,14 +996,24 @@ function zxCamera(boxId, onCode) {
       if (!stream) throw err;
       try { const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities?.() || {}; if (cap.focusMode?.includes('continuous')) await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
       if (!alive) { api.stop(); return; }
-      box.innerHTML = `<div class="relative"><video playsinline muted autoplay class="w-full block max-h-[60vh] object-cover"></video>
-        <div class="absolute inset-[8%] border-2 border-emerald-400/80 rounded-xl pointer-events-none"></div>
-        <div class="absolute bottom-1 inset-x-0 text-center text-[11px] text-white/90 pointer-events-none">直的、橫的條碼都可以，靠近到條碼夠大、對焦清楚</div></div>`;
+      // 只辨識中間的框（跟以前一樣大小），框外的其他條碼不會被讀到
+      box.innerHTML = `<div style="position:relative;overflow:hidden"><video playsinline muted autoplay style="width:100%;height:auto;display:block"></video>
+        <div style="position:absolute;pointer-events:none;left:${ZX_BOX.x * 100}%;top:${ZX_BOX.y * 100}%;width:${ZX_BOX.w * 100}%;height:${ZX_BOX.h * 100}%;box-shadow:0 0 0 9999px rgba(0,0,0,.45);border:3px solid rgba(52,211,153,.95);border-radius:10px"></div>
+        <div style="position:absolute;left:0;right:0;bottom:4px;text-align:center;font-size:11px;color:#fff;pointer-events:none">把條碼放進框內（直的、橫的都可以）</div></div>`;
       video = box.querySelector('video'); video.srcObject = stream;
       try { await video.play(); } catch (e) { }
+      const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
       const loop = async () => {
         if (!alive) return;
-        try { if (video.readyState >= 2) { const t = zxText(await det.detect(video)); if (t && alive) onCode(t); } } catch (e) { }
+        try {
+          if (video.readyState >= 2 && video.videoWidth) {
+            const vw = video.videoWidth, vh = video.videoHeight;
+            const sx = vw * ZX_BOX.x | 0, sy = vh * ZX_BOX.y | 0, sw = vw * ZX_BOX.w | 0, sh = vh * ZX_BOX.h | 0;
+            if (cv.width !== sw || cv.height !== sh) { cv.width = sw; cv.height = sh; }
+            cx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+            const t = zxText(await det.detect(cv)); if (t && alive) onCode(t);
+          }
+        } catch (e) { }
         if (alive) setTimeout(loop, 80);
       };
       loop();
@@ -1060,7 +1071,7 @@ async function toggleCamera() {
     try { zxCam?.stop(); } catch (_) { } zxCam = null;
     if (/NotAllowed|Permission/i.test((e?.name || '') + (e?.message || ''))) { UI.camOn = false; camMsg('⚠️ ' + cameraDiagnosis(e) + '<br>👉 也可以先用右邊的「🖼️ 拍照掃描」。'); updateCamBtn(); return; }
   }
-  const cfg = { fps: 10, qrbox: (w, h) => { const m = Math.floor(Math.min(w, h) * 0.9); return { width: Math.max(150, m), height: Math.max(150, m) }; } };
+  const cfg = { fps: 10, qrbox: (w, h) => ({ width: Math.max(150, Math.floor(w * 0.85)), height: Math.max(100, Math.floor(Math.min(h * 0.55, 240))) }) };
   try {
     qr = qr || makeScanner('reader');
     try {
@@ -1601,7 +1612,7 @@ async function openCodeScanner(title, onCode) {
   }
   try {
     codeQr = makeScanner('code-reader');
-    const cfg = { fps: 10, qrbox: (w, h) => { const m = Math.floor(Math.min(w, h) * 0.9); return { width: Math.max(150, m), height: Math.max(150, m) }; } };
+    const cfg = { fps: 10, qrbox: (w, h) => ({ width: Math.max(150, Math.floor(w * 0.85)), height: Math.max(100, Math.floor(Math.min(h * 0.55, 240))) }) };
     try { await codeQr.start({ facingMode: 'environment' }, cfg, t => done(t), () => { }); }
     catch (e1) {
       if (/NotAllowed|Permission/i.test((e1?.name || '') + (e1?.message || e1))) throw e1;
