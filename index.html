@@ -866,7 +866,25 @@ function scanConfirmOn() { try { return localStorage.getItem(SCAN_CONFIRM_KEY) !
 function setScanConfirm(on) { try { localStorage.setItem(SCAN_CONFIRM_KEY, on ? '1' : '0'); } catch (e) { } toast(on ? '掃描後會先跳出確認視窗' : '已關閉掃描確認（掃到直接增減）', 'ok'); renderScanSide(); }
 function confirmScan(item, p, source) {
   const use = UI.mode === 'use', v = getVendor(item.vendorId), stock = stockOf(item);
-  if (use && stock <= 0) { applyAction(item, 'use', { expDate: p.expDate, source }); return; }   // 直接顯示「庫存為 0」
+  if (use && stock <= 0) {   // 庫存 0：一樣先讓你看清楚掃到哪一項，再告知無法扣庫
+    beep('err'); vibrate([90, 60, 90]);
+    if (document.activeElement) document.activeElement.blur();
+    openModal({ key: 'scanconfirm', dismissable: false, render: () => `
+      <div class="p-4 rounded-t-2xl bg-red-600 text-white">
+        <div class="text-sm font-bold opacity-90">🔴 使用登記・掃到這個品項</div>
+        <div class="text-2xl font-extrabold">⚠️ 庫存為 0，無法扣庫</div></div>
+      <div class="p-4 space-y-3">
+        <div>
+          <div class="text-xs font-bold text-slate-500">${esc(catShort(item.category))}${v ? '・' + esc(v.name) : ''}</div>
+          <div class="text-xl font-extrabold leading-tight">${esc(item.name)}</div>
+          <div class="text-3xl font-black text-blue-700 leading-tight">${esc(item.spec || '（未填規格）')}</div>
+          ${item.ref ? `<div class="text-sm text-slate-600">REF <b class="font-mono">${esc(item.ref)}</b></div>` : ''}
+        </div>
+        <div class="bg-red-50 border-2 border-red-200 rounded-xl p-3 text-red-700 font-bold">系統裡這項目前沒有庫存。若東西確實在手上，可能是到貨時漏登補貨，請先到「🟢 補貨」掃描入庫後再登記使用。</div>
+      </div>
+      <div class="p-4 pt-0"><button onclick="App.scanCancel(true)" class="w-full h-14 rounded-xl bg-slate-800 text-white text-lg font-extrabold">知道了</button></div>` });
+    return;
+  }
   // 預先算出會扣到哪一批（與實際扣庫邏輯相同）
   let exp = p.expDate || null, good = null;
   if (use) {
@@ -915,9 +933,10 @@ function scanOk(useGood) {
   if (useGood && c.good) applyAction(it, UI.mode, { expDate: c.good, source: c.source });
   else applyAction(it, UI.mode, { expDate: c.p.expDate, source: c.source, force: c.expired });
 }
-function scanCancel() {
+function scanCancel(zero) {
   UI.pendingConfirm = null; closeModal();
   UI.lastScan.t = Date.now();
+  if (zero) { $('scan-result').innerHTML = `<div class="bg-red-50 border-2 border-red-300 rounded-2xl p-3 text-red-700 font-bold pop">⚠️ 庫存為 0，這筆沒有扣庫</div>`; return; }
   $('scan-result').innerHTML = `<div class="bg-slate-100 border-2 border-slate-300 rounded-2xl p-3 text-slate-600 font-bold pop">✖ 已取消，這筆沒有${UI.mode === 'use' ? '扣庫' : '入庫'}</div>`;
   toast('已取消，未異動庫存');
 }
