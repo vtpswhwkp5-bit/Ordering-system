@@ -927,7 +927,87 @@ function onScanSuccess(text) {
   UI.lastScan = { code: text, t: now };
   handleCode(text, 'camera');
 }
-let qr = null;
+/* ===== 條碼辨識引擎：zxing-cpp（WebAssembly）=====
+   html5-qrcode 在 iPhone 上用的 ZXing-js 只會「橫著」讀一維條碼、畫面解析度也低，直的條碼、細長的 GS1-128 常讀不到。
+   改用 zxing-cpp：會自動旋轉（直的、倒的都可以）、支援 GS1-128／DataBar／DataMatrix，全畫面高解析度辨識。
+   載入失敗（例如沒網路）時，自動退回原本的 html5-qrcode。 */
+const ZX_FORMATS = ['code_128', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_39', 'code_93', 'itf', 'codabar', 'databar', 'databar_expanded', 'databar_limited', 'data_matrix', 'qr_code', 'pdf417'];
+let zxDet = null, zxLoad = null;
+function loadZX() {
+  if (zxDet) return Promise.resolve(zxDet);
+  return zxLoad = zxLoad || new Promise((ok, no) => {
+    // 一律用 zxing 版本（Android 內建的 BarcodeDetector 不支援 DataBar），所以先暫時把內建的藏起來
+    const had = 'BarcodeDetector' in window, native = window.BarcodeDetector;
+    try { window.BarcodeDetector = undefined; } catch (e) { }
+    const restore = () => { try { if (had) window.BarcodeDetector = native; else delete window.BarcodeDetector; } catch (e) { } };
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.6/dist/iife/polyfill.min.js';
+    s.onload = async () => {
+      const Z = window.BarcodeDetector; restore();
+      if (!Z || Z === native) { zxLoad = null; no(new Error('條碼引擎載入失敗')); return; }
+      try {
+        const det = new Z({ formats: ZX_FORMATS });
+        const c = document.createElement('canvas'); c.width = c.height = 16;
+        await det.detect(c);   // 先下載並初始化 WebAssembly
+        zxDet = det; ok(det);
+      } catch (e) { zxLoad = null; no(e); }
+    };
+    s.onerror = () => { restore(); zxLoad = null; no(new Error('條碼引擎下載失敗，請確認網路')); };
+    document.head.appendChild(s);
+  });
+}
+/** 取第一個讀到的條碼文字（GS1 的 FNC1 會是 GS 字元，parseBarcode 已支援） */
+const zxText = r => (r && r.length) ? String(r[0].rawValue || '') : '';
+/** 照片解碼：原圖 → 縮小版（太大的照片有時反而難讀） */
+async function zxDecodeFile(f) {
+  const det = await loadZX();
+  const bmp = await createImageBitmap(f);
+  let t = zxText(await det.detect(bmp));
+  if (!t) {
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    if (k < 1) { const c = document.createElement('canvas'); c.width = bmp.width * k | 0; c.height = bmp.height * k | 0; c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); t = zxText(await det.detect(c)); }
+  }
+  try { bmp.close(); } catch (e) { }
+  if (!t) throw new Error('讀不到條碼');
+  return t;
+}
+/** 即時相機掃描：高解析度後鏡頭，連續辨識整個畫面 */
+function zxCamera(boxId, onCode) {
+  let stream = null, video = null, alive = true;
+  const api = {
+    async start() {
+      const det = await loadZX();
+      const box = $(boxId); if (!box) throw new Error('畫面已關閉');
+      const tries = [
+        { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        { facingMode: { ideal: 'environment' } }, true];
+      let err = null;
+      for (const v of tries) { try { stream = await navigator.mediaDevices.getUserMedia({ video: v, audio: false }); break; } catch (e) { err = e; if (/NotAllowed|Permission/i.test((e?.name || '') + (e?.message || ''))) throw e; } }
+      if (!stream) throw err;
+      try { const tr = stream.getVideoTracks()[0], cap = tr.getCapabilities?.() || {}; if (cap.focusMode?.includes('continuous')) await tr.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
+      if (!alive) { api.stop(); return; }
+      box.innerHTML = `<div class="relative"><video playsinline muted autoplay class="w-full block max-h-[60vh] object-cover"></video>
+        <div class="absolute inset-[8%] border-2 border-emerald-400/80 rounded-xl pointer-events-none"></div>
+        <div class="absolute bottom-1 inset-x-0 text-center text-[11px] text-white/90 pointer-events-none">直的、橫的條碼都可以，靠近到條碼夠大、對焦清楚</div></div>`;
+      video = box.querySelector('video'); video.srcObject = stream;
+      try { await video.play(); } catch (e) { }
+      const loop = async () => {
+        if (!alive) return;
+        try { if (video.readyState >= 2) { const t = zxText(await det.detect(video)); if (t && alive) onCode(t); } } catch (e) { }
+        if (alive) setTimeout(loop, 80);
+      };
+      loop();
+    },
+    stop() {
+      alive = false;
+      try { stream?.getTracks().forEach(t => t.stop()); } catch (e) { }
+      try { if (video) video.srcObject = null; } catch (e) { }
+      const box = $(boxId); if (box) box.innerHTML = '';
+    }
+  };
+  return api;
+}
+let qr = null, zxCam = null;
 function camMsg(m) { $('cam-msg').innerHTML = m; }
 function updateCamBtn() {
   const b = $('btn-cam');
@@ -957,12 +1037,21 @@ function cameraDiagnosis(err) {
 async function toggleCamera() {
   initAudio();
   if (UI.camOn) { await stopCamera(); return; }
-  if (typeof Html5Qrcode === 'undefined') { camMsg('⚠️ 掃碼元件未載入，請確認網路連線後重新整理。'); return; }
   if (location.protocol === 'file:' || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     camMsg('⚠️ ' + cameraDiagnosis() + '<br>👉 也可以先用右邊的「🖼️ 拍照掃描」。'); return;
   }
   camMsg('相機啟動中…（第一次使用會詢問相機權限，請按「允許」）');
-  const cfg = { fps: 10, qrbox: (w, h) => ({ width: Math.max(150, Math.floor(w * 0.85)), height: Math.max(100, Math.floor(Math.min(h * 0.55, 240))) }) };
+  try {
+    zxCam = zxCamera('reader', onScanSuccess);
+    await zxCam.start();
+    UI.camOn = true; updateCamBtn();
+    camMsg(`相機已開啟，可連續掃描（直的、橫的條碼都可以）。同一條碼需間隔 ${SCAN_DEBOUNCE_MS / 1000} 秒才會再次計數。`);
+    return;
+  } catch (e) {
+    try { zxCam?.stop(); } catch (_) { } zxCam = null;
+    if (/NotAllowed|Permission/i.test((e?.name || '') + (e?.message || ''))) { UI.camOn = false; camMsg('⚠️ ' + cameraDiagnosis(e) + '<br>👉 也可以先用右邊的「🖼️ 拍照掃描」。'); updateCamBtn(); return; }
+  }
+  const cfg = { fps: 10, qrbox: (w, h) => { const m = Math.floor(Math.min(w, h) * 0.9); return { width: Math.max(150, m), height: Math.max(150, m) }; } };
   try {
     qr = qr || makeScanner('reader');
     try {
@@ -990,13 +1079,12 @@ async function scanPhoto(input) {
   initAudio();
   const f = input.files[0]; input.value = '';
   if (!f) return;
-  if (typeof Html5Qrcode === 'undefined') { camMsg('⚠️ 掃碼元件未載入，請確認網路連線後重新整理。'); return; }
   if (UI.camOn) await stopCamera();
   camMsg('辨識照片中…');
   try {
-    const s = makeScanner('reader-file');
-    const text = await s.scanFile(f, false);
-    try { s.clear(); } catch (_) { }
+    let text;
+    try { text = await zxDecodeFile(f); }
+    catch (e0) { const s = makeScanner('reader-file'); text = await s.scanFile(f, false); try { s.clear(); } catch (_) { } }
     camMsg('');
     handleCode(text, 'camera');
   } catch (e) {
@@ -1005,6 +1093,7 @@ async function scanPhoto(input) {
   }
 }
 async function stopCamera() {
+  if (zxCam) { zxCam.stop(); zxCam = null; }
   if (qr && UI.camOn) { try { await qr.stop(); qr.clear(); } catch (e) { } }
   UI.camOn = false; updateCamBtn(); camMsg('');
 }
@@ -1453,7 +1542,9 @@ function gtinNormalize() {
 }
 
 let codeQr = null;
+let codeZx = null;
 async function stopCodeScanner() {
+  if (codeZx) { codeZx.stop(); codeZx = null; }
   const q = codeQr; codeQr = null;
   if (q) { try { await q.stop(); } catch (e) { } try { q.clear(); } catch (e) { } }
 }
@@ -1486,13 +1577,22 @@ async function openCodeScanner(title, onCode) {
     onCode(text);
   };
   UI.codeDone = done;
-  if (typeof Html5Qrcode === 'undefined') { $('code-msg').innerHTML = '⚠️ 相機掃碼元件未載入（請確認網路），可先用掃描槍或手動輸入。'; $('code-gun').focus(); return; }
   if (location.protocol === 'file:' || !window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
     $('code-msg').innerHTML = '⚠️ ' + cameraDiagnosis() + '<br>可改用「拍照」或掃描槍。'; $('code-gun').focus(); return;
   }
   try {
+    codeZx = zxCamera('code-reader', t => done(t));
+    await codeZx.start();
+    if ($('code-msg')) $('code-msg').textContent = '把條碼放進綠框，直的、橫的都可以，讀到會自動帶入。';
+    if (!UI.modals.some(x => x.key === 'codescan')) stopCodeScanner();
+    return;
+  } catch (e) {
+    try { codeZx?.stop(); } catch (_) { } codeZx = null;
+    if (/NotAllowed|Permission/i.test((e?.name || '') + (e?.message || ''))) { if ($('code-msg')) $('code-msg').innerHTML = '⚠️ ' + cameraDiagnosis(e) + '<br>可改用「拍照」或掃描槍。'; return; }
+  }
+  try {
     codeQr = makeScanner('code-reader');
-    const cfg = { fps: 10, qrbox: (w, h) => ({ width: Math.max(150, Math.floor(w * 0.85)), height: Math.max(100, Math.floor(Math.min(h * 0.55, 220))) }) };
+    const cfg = { fps: 10, qrbox: (w, h) => { const m = Math.floor(Math.min(w, h) * 0.9); return { width: Math.max(150, m), height: Math.max(150, m) }; } };
     try { await codeQr.start({ facingMode: 'environment' }, cfg, t => done(t), () => { }); }
     catch (e1) {
       if (/NotAllowed|Permission/i.test((e1?.name || '') + (e1?.message || e1))) throw e1;
@@ -1569,7 +1669,12 @@ async function codePhoto(input) {
   const f = input.files[0]; input.value = ''; if (!f) return;
   await stopCodeScanner();
   $('code-msg').textContent = '辨識照片中…';
-  try { const s = makeScanner('code-file'); const t = await s.scanFile(f, false); try { s.clear(); } catch (_) { } UI.codeDone(t); }
+  try {
+    let t;
+    try { t = await zxDecodeFile(f); }
+    catch (e0) { const s = makeScanner('code-file'); t = await s.scanFile(f, false); try { s.clear(); } catch (_) { } }
+    UI.codeDone(t);
+  }
   catch (e) { beep('err'); $('code-msg').textContent = '⚠️ 照片中讀不到條碼，請靠近、對焦清楚再拍一次。'; }
 }
 function saveItem(e, id) {
