@@ -866,8 +866,9 @@ function scanConfirmOn() { try { return localStorage.getItem(SCAN_CONFIRM_KEY) !
 function setScanConfirm(on) { try { localStorage.setItem(SCAN_CONFIRM_KEY, on ? '1' : '0'); } catch (e) { } toast(on ? '掃描後會先跳出確認視窗' : '已關閉掃描確認（掃到直接增減）', 'ok'); renderScanSide(); }
 function confirmScan(item, p, source) {
   const use = UI.mode === 'use', v = getVendor(item.vendorId), stock = stockOf(item);
-  if (use && stock <= 0) {   // 庫存 0：一樣先讓你看清楚掃到哪一項，再告知無法扣庫
+  if (use && stock <= 0) {   // 庫存 0：一樣先讓你看清楚掃到哪一項，可選「補登後使用」或取消
     beep('err'); vibrate([90, 60, 90]);
+    UI.pendingConfirm = { id: item.id, p, source, zero: true };
     if (document.activeElement) document.activeElement.blur();
     openModal({ key: 'scanconfirm', dismissable: false, render: () => `
       <div class="p-4 rounded-t-2xl bg-red-600 text-white">
@@ -880,9 +881,12 @@ function confirmScan(item, p, source) {
           <div class="text-3xl font-black text-blue-700 leading-tight">${esc(item.spec || '（未填規格）')}</div>
           ${item.ref ? `<div class="text-sm text-slate-600">REF <b class="font-mono">${esc(item.ref)}</b></div>` : ''}
         </div>
-        <div class="bg-red-50 border-2 border-red-200 rounded-xl p-3 text-red-700 font-bold">系統裡這項目前沒有庫存。若東西確實在手上，可能是到貨時漏登補貨，請先到「🟢 補貨」掃描入庫後再登記使用。</div>
+        <div class="bg-red-50 border-2 border-red-200 rounded-xl p-3 text-red-700 font-bold text-sm">系統裡這項目前沒有庫存，可能是到貨時漏登補貨。<br>確定手上這個要用的話，按「確認使用」會自動<b>先補登入庫 +1、再扣庫 −1</b>（兩筆都會留紀錄）。</div>
       </div>
-      <div class="p-4 pt-0"><button onclick="App.scanCancel(true)" class="w-full h-14 rounded-xl bg-slate-800 text-white text-lg font-extrabold">知道了</button></div>` });
+      <div class="p-4 pt-0 grid grid-cols-2 gap-2">
+        <button onclick="App.scanCancel(true)" class="h-14 rounded-xl bg-slate-200 text-lg font-extrabold">✖ 取消<div class="text-[11px] font-bold text-slate-500 -mt-0.5">掃錯了，不要扣</div></button>
+        <button onclick="App.scanZeroOk()" class="h-14 rounded-xl bg-red-600 text-white text-lg font-extrabold">✔ 確認使用<div class="text-[11px] font-bold opacity-90 -mt-0.5">補登 +1 再扣 −1</div></button>
+      </div>` });
     return;
   }
   // 預先算出會扣到哪一批（與實際扣庫邏輯相同）
@@ -932,6 +936,14 @@ function scanOk(useGood) {
   UI.lastScan.t = Date.now();   // 重新計時，避免同一張條碼馬上又被讀到
   if (useGood && c.good) applyAction(it, UI.mode, { expDate: c.good, source: c.source });
   else applyAction(it, UI.mode, { expDate: c.p.expDate, source: c.source, force: c.expired });
+}
+function scanZeroOk() {
+  const c = UI.pendingConfirm; UI.pendingConfirm = null; closeModal();
+  if (!c) return;
+  const it = getItem(c.id); if (!it) { toast('此耗材已被刪除', 'err'); return; }
+  UI.lastScan.t = Date.now();
+  applyAction(it, 'restock', { expDate: c.p.expDate, source: c.source });
+  applyAction(getItem(c.id), 'use', { expDate: c.p.expDate, source: c.source, force: true });
 }
 function scanCancel(zero) {
   UI.pendingConfirm = null; closeModal();
@@ -3146,7 +3158,7 @@ window.App = {
   gateLogout: () => Cloud.auth.signOut(),
   recheck: () => checkMembership(),
   swapSample: () => { swapDB(sampleData()); toast('已載入範例資料', 'ok'); refreshAll(); },
-  scanOk, scanCancel, setScanConfirm, openCancelOrder, cancelOrderFill, cancelOrderSkip, restoreOrder,
+  scanOk, scanCancel, scanZeroOk, setScanConfirm, openCancelOrder, cancelOrderFill, cancelOrderSkip, restoreOrder,
   setAdminTab: t => { UI.adminTab = t; renderAdmin(); window.scrollTo({ top: 0 }); },
   catAdd, catAdopt, catMove, catRename, catRenameSave, catDelete, catDeleteDo, catReset,
   gtinKey, gtinNormalize, scanIntoGtin, scanToAdd, scanFind, editSafety, saveSafety, codePhoto, codeDoneNow: v => UI.codeDone && UI.codeDone(v),
